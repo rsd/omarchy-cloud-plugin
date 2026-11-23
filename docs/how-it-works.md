@@ -416,23 +416,18 @@ refused by the safety rules below, fails again until you look at it). `w` in the
   is refused too (exit 4).
 - A run never uses `--resync` and, with one narrow exception, never `--force`. bisync
   aborts with "all files were changed" (exit 1) when every synced file changed on a
-  side, and a folder with a single file trips it on every ordinary save. The abort
-  happens before bisync updates its listings, so every later run aborts the same way
-  and the folder would never sync again. So when a run exits 1, the script repeats the
-  call as a `--dry-run` probe (its log is a private temporary file in
+  side, which a single-file folder does on every save; the abort leaves bisync's
+  listings untouched, so every later run aborts the same way. So on exit 1 the script
+  repeats the call as a `--dry-run` probe (private log in
   `~/.local/state/rclone-bisync`, removed afterwards) and retries once with `--force`
-  only if the probe shows that abort and nothing else: no deleted file on either side,
-  and 1 to 3 modified files on each side that tripped it (new files are not counted).
-  The journal gets one line when it forces. When it refuses (a deletion, more than 3
-  modified files, any other cause), it logs one line saying why and pointing at
-  `rclone-bisync dry-run <name>`, and the run fails as before. Exit 7 (an empty
-  listing, an unreachable remote), too many deletes and every other error are never
-  retried; the state file records the final exit code. `--force` only skips bisync's
-  max-delete and all-changed checks, and the max-delete one has already passed when
-  the all-changed abort is reached; conflicts are still never resolved. Rejected:
-  always forcing (it drops both checks for big folders, which keep them with more than 3
-  files), counting files beforehand, an anchor file in the filter (it forces a resync
-  and adds a file to your folder) and an automatic `--resync`.
+  only if that abort is the only problem, nothing is deleted on either side, and each
+  side that tripped it has 1 to 3 modified files (new files are not counted). The
+  journal gets one line either way: that it forced, or why it refused, pointing at
+  `rclone-bisync dry-run <name>`. Exit 7, too many deletes and every other error are
+  never retried. `--force` only skips the max-delete and all-changed checks;
+  conflicts are still never resolved. Rejected: always forcing (big folders would lose
+  both checks), counting files beforehand, an anchor file in the filter (forces a
+  resync and adds a file to your folder) and an automatic `--resync`.
 - `setup` and `teardown` touch only the drop-ins named above; `teardown` never
   touches `LOCAL` or the remote; removing a folder in the app never deletes files.
 

@@ -81,6 +81,20 @@ works inside: [how-it-works.md](how-it-works.md#why-the-sync-units-look-the-way-
 If the panel says **Folder watch stopped** or **Timer stopped**, press `w` on the
 folder in the app. Syncing still happens on the timer meanwhile.
 
+## A folder with a single file (a password vault)
+
+An offline folder can hold just one file, for example a KeePass vault: put the
+file's name in **Include patterns**. Each time you save the vault, it syncs like any
+other change.
+
+Since 0.3.8 the app handles one thing for you here. When the only file in the folder
+changes, rclone's two-way sync gets suspicious ("every file changed, is something
+wrong?") and stops. For a folder with one file that is simply a normal save, so the
+sync carries on by itself, but only when nothing is deleted on either side and at most
+3 files changed on each side. The protection that remains: a deletion, or many files
+changed at once, still stops the sync, and the panel shows **failed (exit 1)**. See
+[troubleshooting.md](troubleshooting.md#an-offline-folder-shows-failed-exit-1).
+
 ## Conflict copies
 
 If the same file `X` is changed on both sides between two syncs, nothing is lost

@@ -269,7 +269,8 @@ original name after merging.
 - **"Folder watch stopped (…)" or "Timer stopped (…)":** press `w` on it in the app to
   restart it. Meanwhile the timer keeps syncing every interval.
 - **"Sync failed" with a log:** open the log. Offline: it is retried by itself. An
-  rclone error (login expired, folder missing): fix it, then press Enter (sync now).
+  rclone error (login expired, folder missing): fix it, then press Enter (sync now). "failed (exit 1)": see
+  [below](#an-offline-folder-shows-failed-exit-1).
 - **Adding an offline folder is refused:**
   - "differ": the two sides are not identical; see
     [offline-folders.md](offline-folders.md#if-both-folders-already-have-files).
@@ -284,6 +285,46 @@ original name after merging.
   `locks` folder. For "writable", run the `chmod go-w` it names; otherwise remove the
   `locks` folder (or replace the symlink with a real folder), and the next run creates
   it again with mode 700.
+
+## An offline folder shows "failed (exit 1)"
+
+The log (top of this page) says `all files were changed`, or the panel shows
+**failed (exit 1)**. This is a safety check in rclone's two-way sync: if every file
+it keeps in sync has changed on one side, it stops, in case something went badly wrong
+(for example a folder was emptied or replaced). A folder with a single file, such as a
+password vault, trips it on every save.
+
+- **Version 0.3.8 and newer handle the safe case by themselves.** The sync checks what
+  it would do, and carries on once when nothing is deleted on either side and at most
+  3 files changed on each side. You do not need to do anything.
+- **It does not do that when** a file was deleted on either side, more than 3 files
+  changed, or the stop has another reason. The sync fails, as it should: that
+  check exists to protect you. The same goes for any other rclone error.
+- **Before 0.3.8** this failed after every save. Update the plugin
+  ([install.md](install.md#updating)).
+
+What to do when it still fails:
+
+1. Open the folder's log (the panel's "show log" button, or the journal as described at
+   the top). The last lines say why the sync did not carry on.
+2. See what a sync would do, without doing it: press `n` on the folder in the app, or
+   run
+
+   ```bash
+   rclone-bisync dry-run notes
+   ```
+
+   It lists what would be copied or deleted on each side.
+3. If the list is not what you expect (files you did not delete are missing, a side
+   looks emptied), do not force anything: find out what happened and restore the files
+   first. Pressing Enter (sync now) will keep failing in these cases, which is the
+   safety check doing its job.
+4. Only if the list is what you expect and you know both sides are right, can you run
+   rclone's `bisync` once by hand with its `--force` option (the two folders and the
+   filter are in the folder's config file,
+   [reference.md](reference.md#offline-folder-config-file)). Be aware that this
+   overrides the safety check: files can be deleted or overwritten without the stop
+   that would have warned you. If unsure, ask in an issue (end of this page) first.
 
 ## A backup did not run
 
