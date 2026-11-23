@@ -25,7 +25,16 @@
 #      HOME-fixed paths (XDG_CONFIG_HOME / XDG_STATE_HOME ignored);
 #      backup FILES with .., an absolute path, duplicate copy names, empty.
 #   3. rclone-bisync: run passes exactly the safety flags and bisync's exit
-#      code; a busy lock: run exits 0, resync and dry-run 75, without rclone;
+#      code; on exit 1 a --dry-run probe (its --log-file read, never the
+#      journal, its log format pinned) allows one --force retry, otherwise
+#      the same call, only for the all-files-changed abort with nothing
+#      deleted and 1..3 files modified per tripped side (either side, or
+#      both); refused, said why, for deletions, more files, a duplicate stats
+#      line; not forced for other exit-1 causes, several Failed lines, an
+#      empty log, lines without rclone's date-time header, a file name faking
+#      the abort, a probe that does not exit 1; no probe on exit 0 or 7; the
+#      probe file never left; a busy lock: run exits 0, resync and dry-run
+#      75, without rclone;
 #      check's three outcomes; resync refuses (exit 3, never --resync) when
 #      check differs or fails, and runs when check passes; non-bisync commands
 #      take the filter as --filter-from; FILTER= (empty) is no filter; the
@@ -117,7 +126,19 @@ cat >"$STUBS/rclone" <<'EOF'
 #!/bin/bash
 { printf 'rclone'; printf ' %q' "$@"; printf '\n'; } >>"$FAKE_LOG/rclone"
 case $1 in
-  bisync) exit "${FAKE_BISYNC_RC:-0}" ;;
+  bisync)
+    # FAKE_BISYNC_RCS: one exit code per bisync call, in order (a counter in
+    # FAKE_LOG); past its end, or unset, FAKE_BISYNC_RC. --log-file <f>: the
+    # canned log FAKE_PROBE_LOG (empty when unset) is copied to f.
+    prev=
+    for a; do
+      [[ $prev == --log-file ]] && cat "${FAKE_PROBE_LOG:-/dev/null}" >"$a"
+      prev=$a
+    done
+    n=$(cat "$FAKE_LOG/bisync.calls" 2>/dev/null) n=${n:-0}
+    echo $((n + 1)) >"$FAKE_LOG/bisync.calls"
+    read -ra rcs <<<"${FAKE_BISYNC_RCS:-}"
+    exit "${rcs[n]:-${FAKE_BISYNC_RC:-0}}" ;;
   check)
     prev= out=
     for a; do [[ $prev == --combined ]] && out=$a; prev=$a; done
@@ -275,7 +296,7 @@ fresh() {
   # (HOME-fixed paths), so every check below reads and writes under $HOME.
   export HOME=$T/home XDG_CONFIG_HOME=$T/xdg-config XDG_STATE_HOME=$T/state \
     XDG_RUNTIME_DIR=$T/run XDG_CACHE_HOME=$T/cache FAKE_LOG=$T/log OMARCHY_CLOUD_MOUNTS=$T/mounts
-  unset FAKE_BISYNC_RC FAKE_CHECK_COMBINED FAKE_CHECK_RC FAKE_LSF FAKE_LSF_RC FAKE_COPY_FAIL \
+  unset FAKE_BISYNC_RC FAKE_BISYNC_RCS FAKE_PROBE_LOG FAKE_CHECK_COMBINED FAKE_CHECK_RC FAKE_LSF FAKE_LSF_RC FAKE_COPY_FAIL \
     FAKE_LSF_FILTERED FAKE_LSF_FIND FAKE_LSF_DROP FAKE_MV_FAIL FAKE_NOTIFY_RC FAKE_HUNG
   : >"$T/log/rclone"
   : >"$T/mounts"
@@ -672,6 +693,194 @@ check "run: conflicts listed via rclone lsf of LOCAL, conflict copies only, the 
   eval '[[ $(sed -n 2p "$FAKE_LOG/rclone") == "rclone$(q lsf -R --files-only --include "*.conflict[0-9]*" "$(LOCALDIR)")" ]]'
 check "run: no conflict, no notification" eval '[[ ! -s $FAKE_LOG/notify-send ]]'
 check "run: never --resync" eval '! grep -q -- --resync "$FAKE_LOG/rclone"'
+
+# The all-files-changed abort (exit 1): a --dry-run probe, logged to a file,
+# decides one --force retry. Canned probe logs in rclone's --log-file format.
+LOGH='2026/11/23 10:00:00'
+# probe_log <line>...: FAKE_PROBE_LOG, the lines prefixed with LOGH.
+probe_log() {
+  FAKE_PROBE_LOG=$T/probe.log
+  printf "$LOGH %s\n" "$@" >"$FAKE_PROBE_LOG"
+  export FAKE_PROBE_LOG
+}
+# stats <side> <new> <modified> <deleted>: a per-side stats line.
+stats() { printf 'INFO  : %s: %4d changes: %4d new, %4d modified, %4d deleted' "$1" $(($2 + $3 + $4)) "$2" "$3" "$4"; }
+abort_line() { printf 'ERROR : Safety abort: all files were changed on %s "/x/". Run with --force if desired.' "$1"; }
+FAILED_ALL='NOTICE: Failed to bisync: all files were changed'
+ABORTED='NOTICE: Bisync aborted. Please try again.'
+# bisync_call <n>: the nth rclone bisync call logged.
+bisync_call() { grep '^rclone bisync ' "$FAKE_LOG/rclone" | sed -n "$1p"; }
+bisync_calls() { grep -c '^rclone bisync ' "$FAKE_LOG/rclone"; }
+state_exit() { grep -qx "exit=$1" "$HOME/.local/state/rclone-bisync/p.state"; }
+no_probe_left() { ! compgen -G "$HOME/.local/state/rclone-bisync/.*.probe.*" >/dev/null; }
+no_force() { ! grep -q -- --force "$FAKE_LOG/rclone"; }
+FORCED_LINE='rclone-bisync: p: every synced file changed on Path1 since the last sync (1 modified, none deleted); retrying once with --force'
+
+fresh
+pair p
+probe_log "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$ABORTED" "$FAILED_ALL"
+FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+first=$(bisync_call 1)
+check "run, all files changed on Path1 (1 modified): a third bisync call, the first one plus --force" \
+  eval '[[ $(bisync_calls) == 3 && $(bisync_call 3) == "$first --force" ]]'
+check "run, all files changed: the probe is the first call plus --dry-run --log-file <state dir file>, the log format pinned" \
+  eval '[[ $(bisync_call 2) == "$first --dry-run --log-file $HOME/.local/state/rclone-bisync/.p.probe."??????" --log-format date\\,time --color NEVER" ]]'
+check "run, forced retry: exit 0, state exit=0, the retry said in the journal" \
+  eval 'rc_is 0 && state_exit 0 && [[ $OUT == *"$FORCED_LINE"* ]]'
+check "run, forced retry: never --resync, the probe file removed" \
+  eval '! grep -q -- --resync "$FAKE_LOG/rclone" && no_probe_left'
+
+fresh
+pair p
+probe_log "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$ABORTED" "$FAILED_ALL"
+FAKE_BISYNC_RCS="1 1 1" runc "$BISYNC" run p
+check "run, the forced retry fails (1): exit 1 and state exit=1, no fourth call" \
+  eval 'rc_is 1 && state_exit 1 && [[ $(bisync_calls) == 3 ]] && no_probe_left'
+fresh
+pair p
+probe_log "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$ABORTED" "$FAILED_ALL"
+FAKE_BISYNC_RCS="1 1 7" runc "$BISYNC" run p
+check "run, the forced retry fails (7): exit 7 and state exit=7" \
+  eval 'rc_is 7 && state_exit 7 && [[ $(bisync_calls) == 3 ]] && no_probe_left'
+
+fresh
+pair p
+probe_log "$(stats Path1 0 0 0)" "$(stats Path2 0 2 0)" "$(abort_line Path2)" "$ABORTED" \
+  'NOTICE: Failed to bisync with 2 errors: last error was: all files were changed'
+FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+check "run, all files changed on Path2 (2 modified, \"with N errors\" form): forced" \
+  eval 'rc_is 0 && state_exit 0 && [[ $(bisync_call 3) == *" --force" ]] && [[ $OUT == *"changed on Path2 since the last sync (2 modified, none deleted)"* ]]'
+
+fresh
+pair p
+probe_log "$(stats Path1 1 3 0)" "$(stats Path2 0 1 0)" "$(abort_line Path1)" "$(abort_line Path2)" \
+  "$ABORTED" "$FAILED_ALL"
+FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+check "run, both sides tripped (3 and 1 modified, a new file): forced" \
+  eval 'rc_is 0 && [[ $(bisync_call 3) == *" --force" ]] && [[ $OUT == *"changed on Path1 and Path2 since the last sync (3 and 1 modified, none deleted)"* ]]'
+
+# A microsecond header (date,time,microseconds) parses too.
+fresh
+pair p
+LOGH='2026/11/23 10:00:00.123456' probe_log "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$ABORTED" "$FAILED_ALL"
+FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+check "run, all files changed, microsecond log header: forced" \
+  eval 'rc_is 0 && state_exit 0 && [[ $(bisync_call 3) == *" --force" ]] && no_probe_left'
+
+# Lines without rclone's date-time header (no date, or the journald INFO+2
+# form, which --log-file never writes): not forced.
+for c in "no date|" "INFO+2, no date|INFO+2: Failed to bisync: all files were changed" \
+  "time only|"; do
+  IFS='|' read -r what failed <<<"$c"
+  fresh
+  pair p
+  FAKE_PROBE_LOG=$T/probe.log
+  if [[ $what == "time only" ]]; then pre='10:00:00 '; else pre=''; fi
+  printf "$pre%s\n" "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$ABORTED" "${failed:-$FAILED_ALL}" >"$FAKE_PROBE_LOG"
+  export FAKE_PROBE_LOG
+  FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+  check "run, all files changed but the log has no date-time header ($what): exit 1, not forced" \
+    eval 'rc_is 1 && state_exit 1 && no_force && [[ $(bisync_calls) == 2 ]] && no_probe_left'
+done
+
+# The probe itself must exit 1: exit 0 or 7 with a forceable log is not forced.
+for r in 0 7; do
+  fresh
+  pair p
+  probe_log "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$ABORTED" "$FAILED_ALL"
+  FAKE_BISYNC_RCS="1 $r 0" runc "$BISYNC" run p
+  check "run, the probe exits $r (log forceable): exit 1 stands, not forced, nothing said" \
+    eval 'rc_is 1 && state_exit 1 && no_force && [[ $(bisync_calls) == 2 ]] && no_probe_left && [[ $OUT != *"not forcing"* ]]'
+done
+
+# Two Failed to bisync lines (too many deletes, then all files changed): not forced.
+fresh
+pair p
+probe_log "$(stats Path1 0 1 0)" "$(abort_line Path1)" 'NOTICE: Failed to bisync: too many deletes' "$ABORTED" "$FAILED_ALL"
+FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+check "run, several Failed to bisync lines: exit 1, not forced, nothing said" \
+  eval 'rc_is 1 && state_exit 1 && no_force && [[ $(bisync_calls) == 2 ]] && no_probe_left && [[ $OUT != *"not forcing"* ]]'
+
+# A second stats line for a side, before or after the real one: refused.
+for pos in before after; do
+  fresh
+  pair p
+  if [[ $pos == before ]]; then
+    probe_log "$(stats Path1 0 1 0)" "$(stats Path1 0 2 0)" "$(abort_line Path1)" "$ABORTED" "$FAILED_ALL"
+  else
+    probe_log "$(stats Path1 0 2 0)" "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$ABORTED" "$FAILED_ALL"
+  fi
+  FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+  check "run, a duplicate stats line for Path1 ($pos the real one): refused, said why" \
+    eval 'rc_is 1 && state_exit 1 && no_force && [[ $(bisync_calls) == 2 ]] && no_probe_left && [[ $OUT == *"not forcing: unexpected change counts for Path1 in the log"* ]]'
+done
+
+# Refused: exit 1 stands, no --force call, the reason said.
+for c in "Path1 deletion|$(stats Path1 0 1 1)|$(stats Path2 0 0 0)|Path1|1 deleted on Path1" \
+  "Path2 deletion|$(stats Path1 0 1 0)|$(stats Path2 0 0 1)|Path1|1 deleted on Path2" \
+  "over the cap|$(stats Path1 0 4 0)||Path1|4 files modified on Path1, more than 3" \
+  "tripped side without stats|$(stats Path2 1 0 0)||Path1|no modified file counted on Path1" \
+  "unparsable stats|INFO  : Path1:    1 changes:    0 new,    1 modified,    0 deleted (sic)||Path1|unexpected change counts for Path1 in the log"; do
+  IFS='|' read -r what s1 s2 side why <<<"$c"
+  fresh
+  pair p
+  probe_log "$s1" ${s2:+"$s2"} "$(abort_line "$side")" "$ABORTED" "$FAILED_ALL"
+  FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+  check "run, all files changed but refused ($what): exit 1, no --force, only the probe after the run" \
+    eval 'rc_is 1 && state_exit 1 && no_force && [[ $(bisync_calls) == 2 ]] && no_probe_left'
+  check "run, refused ($what): the reason and the dry-run hint said" \
+    eval '[[ $OUT == *"every synced file changed, not forcing: $why; see what a run would do: rclone-bisync dry-run p"* ]]'
+done
+
+# Other exit-1 causes: no --force, nothing extra said.
+for c in "too many deletes|$(stats Path1 0 0 3)|ERROR : Safety abort: too many deletes (60.00% > 50%). Run with --force if desired.|NOTICE: Failed to bisync: too many deletes" \
+  "an empty log|||" \
+  "a file name faking the abort|$(stats Path1 0 1 0)|INFO  : - Path1    Queue copy to Path2 - ERROR : Safety abort: all files were changed on Path1 x|INFO  : - Path1    Queue copy - NOTICE: Failed to bisync: all files were changed"; do
+  IFS='|' read -r what a b d <<<"$c"
+  fresh
+  pair p
+  if [[ -n $a ]]; then probe_log "$a" "$b" "$d"; else FAKE_PROBE_LOG=/dev/null; export FAKE_PROBE_LOG; fi
+  FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+  check "run, exit 1 for another reason ($what): exit 1, no --force, the probe file removed" \
+    eval 'rc_is 1 && state_exit 1 && no_force && [[ $(bisync_calls) == 2 ]] && no_probe_left && [[ $OUT != *"not forcing"* ]]'
+done
+
+# The magic text only inside a file name line, with a real Failed line.
+fresh
+pair p
+probe_log "$(stats Path1 0 1 0)" 'INFO  : - Path1    Queue copy to Path2 - x ERROR : Safety abort: all files were changed on Path1 x' "$FAILED_ALL"
+FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+check "run, the abort line only inside a file name line: not forced" \
+  eval 'rc_is 1 && no_force && [[ $(bisync_calls) == 2 ]] && no_probe_left'
+
+for r in 0 7; do
+  fresh
+  pair p
+  probe_log "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$FAILED_ALL"
+  FAKE_BISYNC_RC=$r runc "$BISYNC" run p
+  check "run, exit $r: no probe, one bisync call" eval 'rc_is $r && [[ $(bisync_calls) == 1 ]] && no_force && no_probe_left'
+done
+
+# The state folder cannot take a probe file: no probe, exit 1 stands.
+fresh
+pair p
+mkdir -p "$HOME/.local/state"
+: >"$HOME/.local/state/rclone-bisync"
+probe_log "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$FAILED_ALL"
+FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+check "run, no state folder for the probe: no probe, exit 1" eval 'rc_is 1 && [[ $(bisync_calls) == 1 ]]'
+
+# A probe file an interrupted run left behind goes on the next probe; another
+# pair's stays.
+fresh
+pair p
+mkdir -p "$HOME/.local/state/rclone-bisync"
+: >"$HOME/.local/state/rclone-bisync/.p.probe.AbC123"
+: >"$HOME/.local/state/rclone-bisync/.q.probe.AbC123"
+probe_log "$(stats Path1 0 1 0)" "$(abort_line Path1)" "$FAILED_ALL"
+FAKE_BISYNC_RCS="1 1 0" runc "$BISYNC" run p
+check "run, a stale probe file of the pair removed, another pair's kept" \
+  eval '[[ ! -e $HOME/.local/state/rclone-bisync/.p.probe.AbC123 && -e $HOME/.local/state/rclone-bisync/.q.probe.AbC123 ]]'
 
 fresh
 pair p

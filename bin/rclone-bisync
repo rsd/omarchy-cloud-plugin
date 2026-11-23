@@ -42,6 +42,17 @@
 # one would sync a remote into itself. setup and validate refuse with exit 64; run,
 # check, resync and dry-run only print a warning on stderr and go on (a sync
 # is never stopped).
+# A run never uses --resync and normally never --force. One narrow exception:
+# bisync's safety abort "all files were changed" (exit 1) fires on every save
+# of a pair with a single file, and it is sticky (the listings are not
+# updated, so every later run aborts the same way). When a run exits 1, a
+# --dry-run probe (log in a private file under the state folder, not in the
+# journal) tells why; the run is retried ONCE with --force only when the probe
+# itself exited 1 and stopped at that check alone, with nothing deleted on
+# either side and 1 to FORCE_MAX (3) modified files on each side that tripped
+# it (say so in the journal). New files on a tripped side are not counted
+# against the limit. Otherwise exit 1 stands; when the gate refuses, the
+# journal says why. The state records the forced run's exit code.
 # The pair lock is busy (another run of the pair is active):
 #   run exits 0 (a path/timer trigger that finds a run active has nothing to do);
 #   resync and dry-run exit 75 (EX_TEMPFAIL: nothing was done, try again).
@@ -58,6 +69,9 @@ CLOUD_ENV="$HOME/.config/omarchy-cloud/cloud.env"
 WORKDIR="$HOME/.cache/rclone/bisync"
 MOUNTS_FILE=${OMARCHY_CLOUD_MOUNTS:-/proc/self/mounts}
 DEFAULT_INTERVAL=2min
+# The most files a run may --force through bisync's all-files-changed check,
+# per side that tripped it (see all_changed_forceable).
+FORCE_MAX=3
 
 usage() {
   echo "usage: $PROG {run|check|resync|dry-run|conflicts|setup|teardown|validate} <pair>" >&2
@@ -626,6 +640,65 @@ finish() {
   exit "$rc"
 }
 
+# all_changed_forceable <probe log>: reads the --log-file of a --dry-run
+# probe. 0: bisync stopped only at its all-files-changed check, nothing is
+# deleted on either side and each side that tripped it has 1..FORCE_MAX
+# modified files; FORCE_NOTE says what changed. 1: another failure (nothing
+# said). 2: the all-files-changed abort, but not forceable; FORCE_WHY says
+# why. The probe pins --log-format date,time and --color NEVER, so every line
+# starts with rclone's date-time header (YYYY/MM/DD HH:MM:SS, .micro allowed)
+# and the level; each line is anchored on it, so a file name in a log line
+# cannot fake one (rclone escapes control characters in names: no newline
+# injection). Exactly one "Failed to bisync" line, the all-files-changed one.
+# A side without a stats line has no changes; a stats line that does not
+# parse, or a second one for a side, refuses. h holds one group, so the
+# captures below start at BASH_REMATCH[2].
+all_changed_forceable() {
+  local LC_ALL=C line s n sides='' counts=''
+  local h='^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{6})? '
+  local -A tripped=() mod=() del=()
+  FORCE_NOTE='' FORCE_WHY=''
+  [[ $(grep -Ec "${h}[A-Z]+ *: Failed to bisync" "$1") == 1 ]] || return 1
+  grep -Eq "${h}NOTICE: Failed to bisync( with [0-9]+ errors: last error was)?: all files were changed\$" "$1" || return 1
+  while IFS= read -r line; do
+    if [[ $line =~ ${h}ERROR\ :\ Safety\ abort:\ all\ files\ were\ changed\ on\ (Path[12])\  ]]; then
+      tripped[${BASH_REMATCH[2]}]=1
+    elif [[ $line =~ ${h}INFO\ \ :\ (Path[12]):\ +[0-9]+\ changes: ]]; then
+      s=${BASH_REMATCH[2]}
+      if [[ -n ${mod[$s]:-} ]] ||
+        ! [[ $line =~ ${h}INFO\ \ :\ Path[12]:\ +[0-9]{1,9}\ changes:\ +[0-9]{1,9}\ new,\ +([0-9]{1,9})\ modified,\ +([0-9]{1,9})\ deleted$ ]]; then
+        FORCE_WHY="unexpected change counts for $s in the log"
+        return 2
+      fi
+      mod[$s]=$((10#${BASH_REMATCH[2]})) del[$s]=$((10#${BASH_REMATCH[3]}))
+    fi
+  done <"$1"
+  if ((${#tripped[@]} == 0)); then
+    FORCE_WHY="no side named in the log"
+    return 2
+  fi
+  for s in Path1 Path2; do
+    n=${del[$s]:-0}
+    if ((n > 0)); then
+      FORCE_WHY="$n deleted on $s"
+      return 2
+    fi
+  done
+  for s in Path1 Path2; do
+    [[ -n ${tripped[$s]:-} ]] || continue
+    n=${mod[$s]:-0}
+    if ((n < 1)); then
+      FORCE_WHY="no modified file counted on $s"
+      return 2
+    elif ((n > FORCE_MAX)); then
+      FORCE_WHY="$n files modified on $s, more than $FORCE_MAX"
+      return 2
+    fi
+    sides+="${sides:+ and }$s" counts+="${counts:+ and }$n"
+  done
+  FORCE_NOTE="every synced file changed on $sides since the last sync ($counts modified, none deleted)"
+}
+
 # compare: 0 identical, 1 differ (differences printed), 2 error, 4 identical
 # but empty: no file on either side after the filter (bisync's runs after a
 # resync of two empty sides all fail, so there is nothing to start).
@@ -739,7 +812,35 @@ case $cmd in
   run)
     lock 0
     rclone bisync "$LOCAL" "$REMOTE" "${COMMON[@]}"
-    finish $?
+    rc=$?
+    # Exit 1 may be the all-files-changed abort (see the header): a --dry-run
+    # probe, logged to a private file, says whether one --force retry is safe.
+    # The probe file is removed right after it is read; the EXIT trap only
+    # removes it when a signal interrupts the run before that, and one a
+    # killed run left behind goes on the next probe (the pair is locked).
+    # The probe pins its log format so the environment (RCLONE_LOG_FORMAT,
+    # RCLONE_COLOR) cannot change the lines all_changed_forceable reads, and
+    # only a probe that itself exits 1 can allow the retry.
+    if ((rc == 1)) && mkdir -p "$STATE_DIR"; then
+      rm -f -- "$STATE_DIR/.$PAIR.probe."??????
+      if PROBE=$(mktemp "$STATE_DIR/.$PAIR.probe.XXXXXX"); then
+        trap 'rm -f -- "$PROBE"' EXIT
+        rclone bisync "$LOCAL" "$REMOTE" "${COMMON[@]}" --dry-run --log-file "$PROBE" \
+          --log-format date,time --color NEVER >/dev/null 2>&1
+        prc=$?
+        if ((prc == 1)); then all_changed_forceable "$PROBE"; else false; fi
+        case $? in
+          0)
+            echo "$PROG: $PAIR: $FORCE_NOTE; retrying once with --force"
+            rclone bisync "$LOCAL" "$REMOTE" "${COMMON[@]}" --force
+            rc=$?
+            ;;
+          2) echo "$PROG: $PAIR: every synced file changed, not forcing: $FORCE_WHY; see what a run would do: rclone-bisync dry-run $PAIR" >&2 ;;
+        esac
+        rm -f -- "$PROBE"
+      fi
+    fi
+    finish "$rc"
     ;;
   check)
     compare
