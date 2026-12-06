@@ -202,7 +202,8 @@ test("argv shapes", () => {
   // merges them, and the widget reads that one stream.
   assert.ok(/^fuser -v -M -m "\$1" 2>&1; echo "cloud-mounts-fuser-exit \$\?"$/.test(model.FUSER_SCRIPT), model.FUSER_SCRIPT)
   for (const bad of ["", "relative", "/a\nb", null]) assert.deepStrictEqual(model.fuserPathArgv(bad), [], String(bad))
-  assert.deepStrictEqual(model.openFolderArgv(HOME, "gdrive"), ["uwsm-app", "--", "nautilus", "--new-window", "/home/u/Cloud/gdrive"])
+  assert.deepStrictEqual(model.openFolderArgv(HOME, "gdrive"), ["uwsm-app", "--", "xdg-open", "/home/u/Cloud/gdrive"])
+  assert.deepStrictEqual(model.openFolderArgv("", "gdrive"), [])
   assert.deepStrictEqual(model.journalArgv("rclone-mount@gdrive.service"),
     ["journalctl", "--user", "-u", "rclone-mount@gdrive.service", "-n", "20", "--no-pager", "-o", "short"])
   assert.deepStrictEqual(model.journalArgv("rclone-bisync@vault-A.service").slice(0, 4), ["journalctl", "--user", "-u", "rclone-bisync@vault-A.service"])

@@ -19,7 +19,8 @@ are already there).
 | `flock` | `util-linux` | One sync or backup at a time per offline folder or backup |
 | `realpath`, `sha256sum`, `du`, `timeout`, `mktemp`, `stat`, `date` | `coreutils` | The scripts, the panel, `install.sh` |
 | `grep`, `sed`, `find`, `cmp` | `grep`, `sed`, `findutils`, `diffutils` | The scripts and `install.sh` |
-| `uwsm-app`, `nautilus` | *Omarchy* | The panel's open-folder button (Omarchy's own file manager) |
+| `uwsm-app` | *Omarchy* | The panel's open-folder button (starts the folder's file manager) |
+| `xdg-open` | `xdg-utils` | The panel's open-folder button: opens the folder in your default file manager (Folio on Omarchy 4.6 and newer; Nautilus on older versions) |
 | `systemd-analyze` (optional) | `systemd` | Checks a backup's schedule when you set it up; skipped when absent |
 | `cargo` (only for a build from source) | `rust` or rustup | `install.sh` on a machine other than x86_64, with `--from-source`, or in a checkout without a matching `dist/` |
 

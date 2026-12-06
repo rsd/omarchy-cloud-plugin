@@ -862,11 +862,12 @@ function scanWithSettingRead(current, setting, seq, applied) {
   return { scan: withSetting(current, setting), applied: seq }
 }
 
-// What Omarchy's own "File manager (cwd)" binding runs (omarchy-launch-nautilus-cwd),
-// without its shell: uwsm-app starts nautilus as a scoped app.
+// Opens the remote's folder with the default handler for folders
+// (xdg-open follows inode/directory: Folio on Omarchy 4.6, Nautilus on older
+// versions, or the user's own choice), started as a scoped app by uwsm-app.
 function openFolderArgv(home, remote) {
   var path = linkPath(home, remote)
-  return path === "" ? [] : ["uwsm-app", "--", "nautilus", "--new-window", path]
+  return path === "" ? [] : ["uwsm-app", "--", "xdg-open", path]
 }
 
 // --------------------------------------------------------------- parsing

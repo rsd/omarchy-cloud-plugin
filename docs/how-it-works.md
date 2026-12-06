@@ -197,7 +197,8 @@ shows "Log timed out".
 All are argument lists, never shell strings: `systemctl --user start|stop
 rclone-mount@<remote>.service`, `systemctl --user start --no-block
 rclone-bisync@<name>.service` (Sync now, only while the folder's timer or watch is
-enabled), `uwsm-app -- nautilus --new-window ~/Cloud/<remote>`, and
+enabled), `uwsm-app -- xdg-open ~/Cloud/<remote>` (opens the folder in your default
+file manager: Folio on Omarchy 4.6 and newer, Nautilus on older versions), and
 `omarchy-launch-tui --app-id=TUI.float <omarchy-cloud>` (Configure…).
 
 **Why Configure… uses `omarchy-launch-tui` and not `omarchy-launch-or-focus-tui`.**

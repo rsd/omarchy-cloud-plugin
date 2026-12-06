@@ -28,7 +28,7 @@ import "Model.js" as Model
 //     pending, Stop anyway when the check could not answer), which sends the
 //     same stop: the unit's ExecStop is already a lazy `fusermount3 -uz`. No
 //     process is ever killed, no cache file deleted.
-//   - open folder: uwsm-app -- nautilus --new-window ~/Cloud/<r>
+//   - open folder: uwsm-app -- xdg-open ~/Cloud/<r> (the default file manager)
 //   - show log (failed units): journalctl --user -u <unit> -n 20, bounded at
 //     the source (Model.logArgv: timeout -k, head -c, an end line); a run cut
 //     by the timeout shows Model.LOG_TIMED_OUT instead of staying on Loading….
