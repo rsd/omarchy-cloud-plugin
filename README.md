@@ -127,6 +127,13 @@ read your whole cloud drive
   the clouds that are mounted in Folio's sidebar, one click from any folder. It is
   off until you switch it on: in the app, **Maintenance**, **Folio Clouds**, press
   Enter ([details](docs/folio-clouds.md)).
+
+  ![The Omarchy Cloud app, Maintenance section, with the Folio Clouds row selected: not installed, Enter installs](docs/screenshots/tui-maintenance.png)
+
+  After pressing Enter, press F5 in Folio. A **Clouds** section lists each mounted
+  cloud under Devices; **All Clouds** shows them with their type and mount folder.
+
+  ![Folio with the Clouds section in its sidebar, listing the mounted clouds, and the All Clouds view showing one cloud's type and mount folder](docs/screenshots/folio-clouds.png)
 - **Check on things.** The cloud icon shows whether everything is connected and
   flags problems. The **Maintenance** section of the app (key `4`) shows logs and
   frees the disk space a drive uses for its cache

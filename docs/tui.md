@@ -99,7 +99,7 @@ A list that is a symlink, is not UTF-8 text or is over 1 MiB cannot be shown her
 
 ## Maintenance
 
-![The Omarchy Cloud app, Maintenance section: show a log, clear a remote's cache, or try an offline folder's sync without changing anything](screenshots/tui-maintenance.png)
+![The Omarchy Cloud app, Maintenance section: show a log, clear a remote's cache, try an offline folder's sync without changing anything, or install Folio Clouds](screenshots/tui-maintenance.png)
 
 Press Enter on an action. (The picture predates the last row, **Folio Clouds**,
 below.)
