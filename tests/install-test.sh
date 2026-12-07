@@ -60,7 +60,11 @@
 #      plugin folder skipped with the reason said; a symlink in the
 #      payload's place stops the install; --uninstall removes the plugin
 #      and the payload (a symlinked plugin folder is left, said, the rest
-#      still uninstalled).
+#      still uninstalled); the payload's update (where mv --exchange is
+#      refused) failing to move the new copy in (the old one put back), or
+#      to put the old one back too (kept and named, never deleted); install.sh
+#      killed (INT, TERM, HUP) while staging the payload: no staging folder
+#      left, and it dies by that signal.
 #
 # The checks are eval'd single-quoted strings, expanded when they run.
 # shellcheck disable=SC2016,SC2034
@@ -1299,6 +1303,68 @@ ln -s "$T/elsewhere" "$(fc_payload)"
 runc "$INSTALL" --no-build
 check "folio: a symlink at the payload's place stops the install, nothing changed" \
   eval 'rc_is 1 && [[ $OUT == *"$(fc_payload)"* && -L $(fc_payload) && ! -e $BD && -z $(ls -A "$T/elsewhere") ]]'
+
+# The payload's update and its staging folder under failure. FSTUB: a mv
+# that, when FAKE_MV_FAIL_TO is set, refuses --exchange (a filesystem without
+# RENAME_EXCHANGE) and fails a rename into FAKE_MV_FAIL_TO from a path holding
+# FAKE_MV_FAIL_FROM; a cp that, when FAKE_CP_BLOCK is set, blocks the copy
+# into the staging folder (after creating that file).
+FSTUB=$SCRATCH/folio-stubs
+mkdir -p "$FSTUB"
+cat >"$FSTUB/mv" <<'EOF'
+#!/bin/bash
+if [[ -n ${FAKE_MV_FAIL_TO:-} ]]; then
+  for a; do [[ $a == --exchange ]] && exit 1; done
+  [[ ${!#} == "$FAKE_MV_FAIL_TO" && ${*: -2:1} == *"$FAKE_MV_FAIL_FROM"* ]] && { echo "mv: Input/output error" >&2; exit 1; }
+fi
+exec /usr/bin/mv "$@"
+EOF
+cat >"$FSTUB/cp" <<'EOF'
+#!/bin/bash
+if [[ -n ${FAKE_CP_BLOCK:-} && ${!#} == */.folio-clouds-plugin.new.* ]]; then
+  : >"$FAKE_CP_BLOCK"
+  exec /usr/bin/sleep 30
+fi
+exec /usr/bin/cp "$@"
+EOF
+chmod +x "$FSTUB/mv" "$FSTUB/cp"
+RF6=$SCRATCH/repo-folio-restore
+cp -r "$R0" "$RF6"
+echo '# a newer poll' >>"$RF6/folio-clouds-plugin/clouds"
+fc_staged() { find "$XDG_DATA_HOME/omarchy-cloud" -mindepth 1 -maxdepth 1 -name ".folio-clouds-plugin.$1.*" 2>/dev/null; }
+
+fresh
+runc "$INSTALL" --no-build
+runc env PATH="$FSTUB:$PATH" FAKE_MV_FAIL_TO="$(fc_payload)" FAKE_MV_FAIL_FROM=/.folio-clouds-plugin.new. "$RF6/install.sh" --no-build
+check "folio: the payload update cannot move the new copy in: exit 1, the old payload put back, nothing staged left" \
+  eval '! rc_is 0 && fc_same "$(fc_payload)" && [[ -z $(fc_staged new) && -z $(fc_staged old) ]]'
+runc env PATH="$FSTUB:$PATH" FAKE_MV_FAIL_TO="$(fc_payload)" FAKE_MV_FAIL_FROM=/.folio-clouds-plugin. "$RF6/install.sh" --no-build
+kept=$(fc_staged old)/x
+check "folio: the payload update cannot put the old payload back either: exit 1, the old payload kept (never deleted) and named" \
+  eval '! rc_is 0 && [[ ! -e $(fc_payload) && $OUT == *"$kept"* ]] && fc_same "$kept" && [[ -z $(fc_staged new) ]]'
+
+# install.sh killed while copying the payload into its staging folder (an
+# INT, as Ctrl-C sends, or a TERM or HUP, as a closed terminal sends, to its
+# process group): the staging folder is removed, and install.sh still dies by
+# that signal (exit 128+N, not a "could not copy" error). A background job
+# starts with INT ignored, so env resets it to the default. Stopped by the
+# process group this suite started (its own PGID, never by name).
+for sig in INT TERM HUP; do
+  fresh
+  FAKE_CP_BLOCK=$T/blocked PATH="$FSTUB:$PATH" setsid env --default-signal=INT "$INSTALL" --no-build </dev/null >"$T/out" 2>&1 &
+  kpid=$!
+  for ((i = 0; i < 100; i++)); do [[ -e $T/blocked ]] && break; sleep 0.1; done
+  staged_mid=$(fc_staged new | grep -c .)
+  kill -"$sig" -- "-$kpid" 2>/dev/null
+  { wait "$kpid"; } 2>/dev/null # (no "Hangup" job notice)
+  krc=$?
+  # The rest of the group (the payload's subshell, cleaning up) ends too.
+  for ((i = 0; i < 50; i++)); do kill -0 -- "-$kpid" 2>/dev/null || break; sleep 0.1; done
+  kill -KILL -- "-$kpid" 2>/dev/null
+  ksig=$((128 + $(kill -l "$sig")))
+  check "folio: install.sh killed ($sig) while staging the payload: no .folio-clouds-plugin.new.* left, died by $sig (staged mid-run: $staged_mid, exit $krc)" \
+    eval '[[ -e $T/blocked ]] && ((staged_mid == 1 && krc == ksig)) && [[ -z $(fc_staged new) && ! -e $(fc_payload) && $(<"$T/out") != *"could not copy"* ]]'
+done
 
 # --- 9. the repository ---------------------------------------------------------------
 if git -C "$PLUGIN_DIR" rev-parse --git-dir >/dev/null 2>&1; then

@@ -10,7 +10,8 @@ click from anywhere. It is optional, and nothing installs it for you.
   mounted right now. Click one to open it at `~/Cloud/<name>`.
 - A **Clouds** view (from Folio's list of views) with the same clouds, and under
   each name the kind of service it is, such as `drive`, `onedrive` or `s3`. Select
-  one to see where it is mounted.
+  one to see where it is mounted: the folder your `~/Cloud/<name>` leads to,
+  never another user's mount of a cloud with the same name.
 - With nothing mounted, the sidebar section is hidden and the view says "No clouds
   are mounted".
 
@@ -76,7 +77,9 @@ plugin that other users can write to, so the script sets the permissions itself.
 
 Folio itself, and `systemctl` and `jq` (both are part of a normal Omarchy). A
 cloud's service type is read with `rclone`; if rclone is missing or slow, the
-clouds are still listed, only without the type under the name.
+clouds are still listed, only without the type under the name. The same goes for
+an encrypted rclone config: the check never asks for its password and never runs
+a password command you have set (`RCLONE_PASSWORD_COMMAND`).
 
 ## Why it is built this way
 
@@ -87,9 +90,10 @@ clouds are still listed, only without the type under the name.
   where they can ask, wait for open files and explain failures.
 - **It is not installed by default.** Not everyone uses Folio, and the plugin
   changes a folder outside this plugin's own files, so you opt in.
-- **It is re-read every 5 seconds.** That is how Folio plugins work. Each check
-  takes a moment, and it gives up on a slow `rclone` after 3 seconds so Folio never
-  waits for it.
+- **It is re-read every 5 seconds.** That is the shortest interval Folio allows
+  (its default is 15 seconds), chosen so Folio follows the bar icon quickly. Each
+  check takes a moment, and it gives up on a slow `rclone` after 3 seconds so
+  Folio never waits for it.
 
 If something does not work, see
 [troubleshooting.md](troubleshooting.md#the-clouds-section-is-missing-in-folio).

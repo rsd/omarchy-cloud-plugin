@@ -100,10 +100,14 @@
 #      .env names (only the mounted ones, in C order, each item exact: the
 #      backend type as subtitle, the mount folder as details, opening
 #      ~/Cloud/<remote>; never a run, never places), one systemctl call with
-#      each unit one argument, none mounted (no rclone call), rclone missing,
+#      each unit one argument, none mounted (no rclone call), rclone run
+#      without RCLONE_PASSWORD_COMMAND and RCLONE_CONFIG_PASS, rclone missing,
 #      failing or slow (subtitle omitted, the poll well inside Folio's 10 s),
-#      no timeout(1), findmnt lines that are not the remote's mount or
-#      findmnt hanging too, the 32-remote cap, a failing or hanging systemctl
+#      rclone or findmnt printing over 200 KiB (listed, without what it would
+#      have told), no timeout(1), findmnt lines that are not the mount at the
+#      folder ~/Cloud/<remote> leads to (another user's same-named mount,
+#      other sources, other folders; a relative link, a symlinked root, no
+#      link) or findmnt hanging too, the 32-remote cap, a failing or hanging systemctl
 #      (cut off) or no HOME failing the poll.
 #   8. bin/install-folio-clouds-plugin-support.sh, on a PATH of linked tools
 #      (with or without a folio stand-in): usage errors; every status word
@@ -113,7 +117,9 @@
 #      755, a path with spaces, a relative XDG_DATA_HOME ignored), an
 #      up-to-date copy left alone, the update of an outdated copy (mv
 #      --exchange, and the two-rename fallback when mv refuses it), no
-#      temporary folder left; install refused without Folio; uninstall
+#      temporary folder left; the fallback's second rename failing (the old
+#      copy put back and said so, or, when that fails too, never said, and
+#      where it is kept named); install refused without Folio; uninstall
 #      (only the plugin folder, without Folio too, nothing to do when
 #      absent); a symlink or a file in the plugin's place refused by install
 #      and uninstall ("not installing" / "not removing"; status: no word, why
@@ -2714,9 +2720,13 @@ check "rclone-mount, unknown mode: exit 64" rc_is 64
 # `show` prints one block per unit after --, Id first, then the lines of
 # $FAKE_UNITS/<unit> (no file: a loaded, inactive instance; a file holding
 # NONE: no block at all); FAKE_SHOW_RC fails it, FAKE_SHOW_SLOW=1 hangs it.
-# findmnt prints FAKE_FINDMNT, or hangs (FAKE_FINDMNT_SLOW=1). rclone (in FRCLONE, added to PATH where wanted) prints
-# FAKE_TYPES, or fails (FAKE_RCLONE=fail) or hangs (FAKE_RCLONE=slow). Each
-# logs its argv; rclone also logs its RCLONE_ASK_PASSWORD.
+# findmnt prints FAKE_FINDMNT, or hangs (FAKE_FINDMNT_SLOW=1), or prints it
+# followed by 200 KiB of other mounts (FAKE_FINDMNT_BIG=1). rclone (in
+# FRCLONE, added to PATH where wanted) prints FAKE_TYPES, or fails
+# (FAKE_RCLONE=fail) or hangs (FAKE_RCLONE=slow), or prints FAKE_TYPES
+# followed by 200 KiB of other remotes (FAKE_RCLONE=big). Each logs its argv;
+# rclone also logs its RCLONE_ASK_PASSWORD, RCLONE_PASSWORD_COMMAND and
+# RCLONE_CONFIG_PASS ("unset" when absent from its environment).
 FBASE=$SCRATCH/folio-base
 FRCLONE=$SCRATCH/folio-rclone
 FNOTIMEOUT=$SCRATCH/folio-notimeout
@@ -2745,39 +2755,51 @@ cat >"$FBASE/findmnt" <<'EOF'
 { printf 'findmnt'; printf ' %q' "$@"; printf '\n'; } >>"$FAKE_LOG/findmnt"
 [[ -n ${FAKE_FINDMNT_SLOW:-} ]] && exec /usr/bin/sleep 30
 printf '%b' "${FAKE_FINDMNT:-}"
+if [[ -n ${FAKE_FINDMNT_BIG:-} ]]; then
+  for ((i = 0; i < 4000; i++)); do printf 'other%05d: /home/someone/mounts/other%05d/padding-padding\n' "$i" "$i"; done
+fi
+exit 0
 EOF
 cat >"$FRCLONE/rclone" <<'EOF'
 #!/bin/bash
-{ printf 'rclone'; printf ' %q' "$@"; printf ' ASK=%s\n' "${RCLONE_ASK_PASSWORD-unset}"; } >>"$FAKE_LOG/rclone"
+{ printf 'rclone'; printf ' %q' "$@"; printf ' ASK=%s PWCMD=%s PASS=%s\n' "${RCLONE_ASK_PASSWORD-unset}" \
+  "${RCLONE_PASSWORD_COMMAND-unset}" "${RCLONE_CONFIG_PASS-unset}"; } >>"$FAKE_LOG/rclone"
 case ${FAKE_RCLONE:-} in
   fail) echo "Failed to load config file" >&2; exit 1 ;;
   slow) exec /usr/bin/sleep 30 ;;
 esac
 printf '%b' "${FAKE_TYPES:-}"
+if [[ ${FAKE_RCLONE:-} == big ]]; then
+  for ((i = 0; i < 4000; i++)); do printf 'other%05d: drive   a long description of this remote, padding\n' "$i"; done
+fi
+exit 0
 EOF
 chmod +x "$FBASE/systemctl" "$FBASE/findmnt" "$FRCLONE/rclone"
-for tool in jq env timeout; do ln -s "$(command -v "$tool")" "$FBASE/$tool"; done
+for tool in jq env timeout head readlink; do ln -s "$(command -v "$tool")" "$FBASE/$tool"; done
 for f in "$FBASE"/*; do [[ ${f##*/} == timeout ]] || ln -s "$f" "$FNOTIMEOUT/${f##*/}"; done
 FOLIO_DIR=$PLUGIN_DIR/folio-clouds-plugin
 FOLIO_POLL=$FOLIO_DIR/clouds
 
 # ffresh: fresh, plus an empty unit-state dir and the env dir; the canned
 # answers of a normal machine (three remotes known to rclone, gdrive and
-# s3-lake mounted at /mnt/cloud).
+# s3-lake mounted at the mount root MC, a scratch folder).
 ffresh() {
   fresh
   export FAKE_UNITS=$T/units
-  mkdir -p "$FAKE_UNITS" "$HOME/.config/rclone-mount"
+  MC=$T/mnt/cloud
+  mkdir -p "$FAKE_UNITS" "$HOME/.config/rclone-mount" "$HOME/Cloud" "$MC"
   : >"$FAKE_LOG/systemctl"
-  unset FAKE_SHOW_RC FAKE_SHOW_SLOW FAKE_RCLONE FAKE_FINDMNT_SLOW
+  unset FAKE_SHOW_RC FAKE_SHOW_SLOW FAKE_RCLONE FAKE_FINDMNT_SLOW FAKE_FINDMNT_BIG RCLONE_PASSWORD_COMMAND RCLONE_CONFIG_PASS
   export FAKE_TYPES='gdrive:      drive\nonedrive:    onedrive\ns3-lake:     s3       Photos bucket\n'
-  export FAKE_FINDMNT='gdrive: /mnt/cloud/gdrive\ns3-lake: /mnt/cloud/s3-lake\n'
+  export FAKE_FINDMNT="gdrive: $MC/gdrive\ns3-lake: $MC/s3-lake\n"
 }
-# remote <name> [Key=Value...]: its env file and, with properties, its unit's state.
+# remote <name> [Key=Value...]: its env file, its ~/Cloud/<name> link to
+# $MC/<name> (as the mount does) and, with properties, its unit's state.
 remote() {
   local r=$1
   shift
   printf 'RCLONE_VFS_CACHE_MAX_SIZE=5G\n' >"$HOME/.config/rclone-mount/$r.env"
+  ln -sfn "$MC/$r" "$HOME/Cloud/$r"
   (($#)) && printf '%s\n' "$@" >"$FAKE_UNITS/rclone-mount@$r.service"
   return 0
 }
@@ -2850,7 +2872,7 @@ while IFS=$'\t' read -r load active sub result state; do
   fpoll
   if [[ $state == mounted ]]; then
     fs_listed=$((fs_listed + 1))
-    rc_is 0 && jout ".items == [$(item gdrive drive /mnt/cloud/gdrive)]" || fs_bad+=("$load/$active/$sub/$result")
+    rc_is 0 && jout ".items == [$(item gdrive drive "$MC/gdrive")]" || fs_bad+=("$load/$active/$sub/$result")
   else
     rc_is 0 && jout '. == {items: []}' && (($(fcalls rclone) == 0)) || fs_bad+=("$load/$active/$sub/$result")
   fi
@@ -2874,16 +2896,20 @@ done
 : >"$HOME/.config/rclone-mount/.env"
 : >"$HOME/.config/rclone-mount/notes.conf"
 mkdir "$HOME/.config/rclone-mount/dir.env"
-fpoll
+# An encrypted rclone.conf's password command and password in the session's
+# environment: rclone never sees them (it would run the command every poll).
+RCLONE_PASSWORD_COMMAND="touch $T/pw-ran" RCLONE_CONFIG_PASS=secret fpoll
 check "poll, a mix: one JSON object, exit 0, nothing on stderr" eval 'rc_is 0 && jout "true" && [[ -z $ERR ]]'
 check "poll, a mix: only the mounted remotes, in C order, each item exact (type, mount folder, ~/Cloud/<remote>)" \
-  jout ".items == [$(item Zeta), $(item gdrive drive /mnt/cloud/gdrive), $(item s3-lake s3 /mnt/cloud/s3-lake)]"
+  jout ".items == [$(item Zeta), $(item gdrive drive "$MC/gdrive"), $(item s3-lake s3 "$MC/s3-lake")]"
 expected="systemctl$(q --user show -p Id,LoadState,ActiveState -- rclone-mount@Work.service rclone-mount@Zeta.service \
   rclone-mount@gdrive.service rclone-mount@lake.service rclone-mount@media.service rclone-mount@onedrive.service \
   rclone-mount@s3-lake.service)"
 check "poll, a mix: one systemctl show, each unit one argument after --" eval '[[ $(log systemctl) == "$expected" ]]'
 check "poll, a mix: rclone listremotes --long once, never asking for a password" \
-  eval '[[ $(log rclone) == "rclone listremotes --long ASK=false" ]]'
+  eval '[[ $(log rclone) == "rclone listremotes --long ASK=false"* ]]'
+check "poll, a mix: rclone runs without RCLONE_PASSWORD_COMMAND and RCLONE_CONFIG_PASS (set in the poll's environment)" \
+  eval '[[ $(log rclone) == "rclone listremotes --long ASK=false PWCMD=unset PASS=unset" && ! -e $T/pw-ran ]]'
 check "poll, a mix: findmnt once, for fuse.rclone mounts only" \
   eval '[[ $(log findmnt) == "findmnt$(q -r -n -t fuse.rclone -o SOURCE,TARGET)" ]]'
 
@@ -2901,29 +2927,64 @@ ffresh
 remote gdrive "${MOUNTED[@]}"
 fpoll "$FBASE"
 check "poll, rclone not on PATH: listed, no subtitle, the mount folder still shown" \
-  eval 'rc_is 0 && jout ".items == [$(item gdrive "" /mnt/cloud/gdrive)]"'
+  eval 'rc_is 0 && jout ".items == [$(item gdrive "" "$MC/gdrive")]"'
 FAKE_RCLONE=fail fpoll
-check "poll, rclone failing: listed, no subtitle" eval 'rc_is 0 && jout ".items == [$(item gdrive "" /mnt/cloud/gdrive)]"'
+check "poll, rclone failing: listed, no subtitle" eval 'rc_is 0 && jout ".items == [$(item gdrive "" "$MC/gdrive")]"'
 FAKE_RCLONE=slow fpoll
 check "poll, rclone hanging: cut off, listed without a subtitle, well inside Folio's 10 s ($SECS s)" \
-  eval 'rc_is 0 && jout ".items == [$(item gdrive "" /mnt/cloud/gdrive)]" && ((SECS <= 6))'
+  eval 'rc_is 0 && jout ".items == [$(item gdrive "" "$MC/gdrive")]" && ((SECS <= 6))'
 FAKE_RCLONE=slow FAKE_FINDMNT_SLOW=1 fpoll
 check "poll, rclone and findmnt both hanging: each cut off, listed without subtitle and details, well inside Folio's 10 s ($SECS s)" \
   eval 'rc_is 0 && jout ".items == [$(item gdrive)]" && ((SECS <= 6))'
 FAKE_TYPES='gdrive: dri<ve>\n' fpoll
-check "poll, a backend type that is not a plain word: no subtitle" eval 'rc_is 0 && jout ".items == [$(item gdrive "" /mnt/cloud/gdrive)]"'
+check "poll, a backend type that is not a plain word: no subtitle" eval 'rc_is 0 && jout ".items == [$(item gdrive "" "$MC/gdrive")]"'
 FAKE_TYPES='other: drive\n  gdrive : onedrive  Work drive\n' fpoll
 check "poll, listremotes padding and a description: the type alone" \
-  eval 'rc_is 0 && jout ".items == [$(item gdrive onedrive /mnt/cloud/gdrive)]"'
+  eval 'rc_is 0 && jout ".items == [$(item gdrive onedrive "$MC/gdrive")]"'
 : >"$FAKE_LOG/rclone"
 fpoll "$FRCLONE:$FNOTIMEOUT"
 check "poll, no timeout(1): rclone and findmnt not run unbounded, listed without subtitle and details" \
   eval 'rc_is 0 && jout ".items == [$(item gdrive)]" && (($(fcalls rclone) == 0))'
 
-# The mount folder: only the fuse.rclone mount of "<remote>:" whose folder is named <remote>.
-FAKE_FINDMNT='gdrive:sub /x/gdrive\nother: /mnt/cloud/gdrive\ngdrive: /elsewhere\ngdrive: /mnt/my\\x20cloud/gdrive\ngdrive: /srv/c/gdrive\n' fpoll
-check "poll, findmnt: other sources, another folder name and an escaped path skipped; the remote's mount shown" \
-  eval 'rc_is 0 && jout ".items == [$(item gdrive drive /srv/c/gdrive)]"'
+# Output too big for an argument (over 128 KiB): the clouds still listed,
+# without what that command would have told.
+FAKE_RCLONE=big fpoll
+check "poll, rclone printing over 200 KiB: one JSON object, listed without a subtitle, the mount folder still shown" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive "" "$MC/gdrive")]"'
+FAKE_RCLONE=big FAKE_FINDMNT_BIG=1 fpoll
+check "poll, rclone and findmnt each printing over 200 KiB: one JSON object, listed without subtitle and details" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive)]"'
+FAKE_FINDMNT_BIG=1 fpoll
+check "poll, findmnt printing over 200 KiB: listed with its subtitle, without details" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive drive)]"'
+
+# The mount folder: only the fuse.rclone mount of "<remote>:" at the folder
+# this user's ~/Cloud/<remote> leads to.
+mkdir -p "$T/srv/c"
+ln -sfn "$T/srv/c/gdrive" "$HOME/Cloud/gdrive"
+FAKE_FINDMNT="gdrive:sub $T/srv/c/gdrive\nother: $T/srv/c/gdrive\ngdrive: /elsewhere\ngdrive: /mnt/my\\\\x20cloud/gdrive\ngdrive: $T/srv/c/gdrive\n" fpoll
+check "poll, findmnt: other sources, other folders and an escaped path skipped; the remote's mount shown" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive drive "$T/srv/c/gdrive")]"'
+ln -sfn "$MC/gdrive" "$HOME/Cloud/gdrive"
+FAKE_FINDMNT="gdrive: /home/someone/gdrive\ngdrive: $MC/gdrive\n" fpoll
+check "poll, another user's same-named mount listed first: our own mount shown, not theirs" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive drive "$MC/gdrive")]"'
+FAKE_FINDMNT="gdrive: /home/someone/gdrive\ngdrive: /mnt/cloud/gdrive\n" fpoll
+check "poll, only same-named mounts at other folders (another user's): no details" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive drive)]"'
+ln -sfn ../../mnt/cloud/gdrive "$HOME/Cloud/gdrive"
+mkdir -p "$T/alias-parent" && ln -s "$MC" "$T/alias-parent/root"
+FAKE_FINDMNT="gdrive: $MC/gdrive\n" fpoll
+check "poll, a relative ~/Cloud link: resolved from ~/Cloud, the mount shown" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive drive "$MC/gdrive")]"'
+ln -sfn "$T/alias-parent/root/gdrive" "$HOME/Cloud/gdrive"
+fpoll
+check "poll, a ~/Cloud link through a symlinked mount root: resolved, the mount shown" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive drive "$MC/gdrive")]"'
+rm "$HOME/Cloud/gdrive"
+fpoll
+check "poll, no ~/Cloud/<remote>: no details" eval 'rc_is 0 && jout ".items == [$(item gdrive drive)]"'
+ln -s "$MC/gdrive" "$HOME/Cloud/gdrive"
 FAKE_FINDMNT='' fpoll
 check "poll, no mount found: no details" eval 'rc_is 0 && jout ".items == [$(item gdrive drive)]"'
 
@@ -2949,7 +3010,9 @@ check "poll: no HOME fails the poll" eval '! rc_is 0 && [[ -z $OUT ]]'
 # --- 8. bin/install-folio-clouds-plugin-support.sh ----------------------------
 # FTOOLS: links to the tools the script uses, and no folio; FFOLIO adds a
 # folio stand-in (never run). FMV: a mv that refuses --exchange (an older
-# coreutils, or a filesystem without RENAME_EXCHANGE) and logs its argv.
+# coreutils, or a filesystem without RENAME_EXCHANGE) and logs its argv; it
+# also fails a rename into $FAKE_MV_FAIL_TO from a path holding
+# $FAKE_MV_FAIL_FROM, when both are set.
 FSCRIPT=$PLUGIN_DIR/bin/install-folio-clouds-plugin-support.sh
 FTOOLS=$SCRATCH/fs-tools
 FFOLIO=$SCRATCH/fs-folio
@@ -2963,6 +3026,10 @@ cat >"$FMV/mv" <<'EOF'
 #!/bin/bash
 { printf 'mv'; printf ' %q' "$@"; printf '\n'; } >>"$FAKE_LOG/mv"
 for a; do [[ $a == --exchange ]] && { echo "mv: unrecognized option '--exchange'" >&2; exit 1; }; done
+if [[ -n ${FAKE_MV_FAIL_TO:-} && -n ${FAKE_MV_FAIL_FROM:-} && ${!#} == "$FAKE_MV_FAIL_TO" && ${*: -2:1} == *"$FAKE_MV_FAIL_FROM"* ]]; then
+  echo "mv: cannot move '${*: -2:1}' to '${!#}': Input/output error" >&2
+  exit 1
+fi
 exec /usr/bin/mv "$@"
 EOF
 chmod +x "$FFOLIO/folio" "$FMV/mv"
@@ -3059,6 +3126,19 @@ echo '# edited' >>"$FP/clouds"
 srun "$FMV:$WITH_FOLIO" install
 check "update when mv --exchange is refused: two renames, updated, no temporary folder left" \
   eval 'rc_is 0 && installed_ok && no_temp && grep -q -- --exchange "$FAKE_LOG/mv" && (($(grep -vc -- --exchange "$FAKE_LOG/mv") == 2))'
+
+# The fallback's second rename failing: the old folder put back (said only
+# when it was), or, when that fails too, where it is (exit 1 either way).
+echo '# edited' >>"$FP/clouds"
+fo_old=$(ftree "$FP")
+FAKE_MV_FAIL_TO=$FP FAKE_MV_FAIL_FROM=/.cloud.new. srun "$FMV:$WITH_FOLIO" install
+check "update fallback, the new copy cannot be moved in: exit 1, the old one put back (and said so), no temporary folder left" \
+  eval 'rc_is 1 && [[ $ERR == *"the old one was put back"* && $(ftree "$FP") == "$fo_old" ]] && no_temp'
+FAKE_MV_FAIL_TO=$FP FAKE_MV_FAIL_FROM=/.cloud. srun "$FMV:$WITH_FOLIO" install
+fo_kept=$(find "${FP%/*}" -maxdepth 2 -path '*/.cloud.old.*/cloud')
+check "update fallback, the old one cannot be put back either: exit 1, never says it was, says where it is (kept there)" \
+  eval 'rc_is 1 && [[ $ERR != *"put back"* && -n $fo_kept && $ERR == *"$fo_kept"* && ! -e $FP && $(ftree "$fo_kept") == "$fo_old" ]]'
+mv "$fo_kept" "$FP" && rmdir "${fo_kept%/*}"
 
 # uninstall: only the plugin folder; without Folio too.
 mkdir -p "$T/data/folio/plugins/other" && echo keep >"$T/data/folio/plugins/other/manifest.json"

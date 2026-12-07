@@ -232,8 +232,11 @@ do_install() {
         die 1 "cannot move the old $PLUGIN aside; nothing was changed"
       fi
       if ! mv -T -- "$TMP" "$PLUGIN"; then
-        mv -T -- "$old/$ID" "$PLUGIN" && rmdir -- "$old"
-        die 1 "cannot move the new copy into $PLUGIN; the old one was put back"
+        if mv -T -- "$old/$ID" "$PLUGIN"; then
+          rmdir -- "$old"
+          die 1 "cannot move the new copy into $PLUGIN; the old one was put back"
+        fi
+        die 1 "cannot move the new copy into $PLUGIN, nor put the old one back: Folio has no Clouds plugin now; the old one is in $old/$ID (move it back to $PLUGIN, or run install again)"
       fi
       TMP=$old
     fi

@@ -498,40 +498,52 @@ same_tree() {
 # Built in a hidden temporary folder next to it, then moved into place in
 # one rename (an existing copy that differs is swapped with it in one step,
 # mv --exchange, or where that is not supported moved aside first). Says so
-# when something changed.
-folio_payload() {
-  local parent=${FOLIO_PAYLOAD%/*} tmp old
-  mkdir -p -- "$parent" || return 1
-  tmp=$(mktemp -d -- "$parent/.folio-clouds-plugin.new.XXXXXX") || return 1
-  if ! { cp -R -- "$FOLIO_SRC/." "$tmp/" && chmod -R u=rwX,go=rX -- "$tmp"; }; then
-    rm -rf -- "$tmp"
-    return 1
-  fi
-  if same_tree "$tmp" "$FOLIO_PAYLOAD"; then
-    rm -rf -- "$tmp"
-    return 0
-  fi
+# when something changed. Runs in a subshell whose trap removes the
+# temporary folder however it ends (an error, or INT, TERM or HUP, which
+# still kill it). When the old copy was moved aside and can be put back
+# neither by the new one nor by itself, it is kept and named (it is the only
+# copy left).
+folio_payload() (
+  parent=${FOLIO_PAYLOAD%/*} tmp='' old=''
+  # shellcheck disable=SC2329 # (run by the traps below)
+  fp_clean() {
+    if [[ -n $tmp ]]; then rm -rf -- "$tmp"; fi
+    tmp=
+  }
+  trap fp_clean EXIT
+  # A signal still kills it (and so install.sh, as before): cleaned up, then
+  # re-raised with its default action, never turned into an exit status.
+  trap 'fp_clean; trap - HUP; kill -HUP "$BASHPID"' HUP
+  trap 'fp_clean; trap - INT; kill -INT "$BASHPID"' INT
+  trap 'fp_clean; trap - TERM; kill -TERM "$BASHPID"' TERM
+  mkdir -p -- "$parent" || exit 1
+  tmp=$(mktemp -d -- "$parent/.folio-clouds-plugin.new.XXXXXX") || exit 1
+  cp -R -- "$FOLIO_SRC/." "$tmp/" && chmod -R u=rwX,go=rX -- "$tmp" || exit 1
+  same_tree "$tmp" "$FOLIO_PAYLOAD" && exit 0
   if [[ -d $FOLIO_PAYLOAD && ! -L $FOLIO_PAYLOAD ]]; then
     if ! mv --exchange -T -- "$tmp" "$FOLIO_PAYLOAD" 2>/dev/null; then
-      old=$(mktemp -d -- "$parent/.folio-clouds-plugin.old.XXXXXX") || { rm -rf -- "$tmp"; return 1; }
+      old=$(mktemp -d -- "$parent/.folio-clouds-plugin.old.XXXXXX") || exit 1
       if ! mv -T -- "$FOLIO_PAYLOAD" "$old/x"; then
-        rm -rf -- "$tmp" "$old"
-        return 1
+        rm -rf -- "$old"
+        exit 1
       fi
       if ! mv -T -- "$tmp" "$FOLIO_PAYLOAD"; then
-        mv -T -- "$old/x" "$FOLIO_PAYLOAD"
-        rm -rf -- "$tmp" "$old"
-        return 1
+        if mv -T -- "$old/x" "$FOLIO_PAYLOAD"; then
+          rm -rf -- "$old"
+        else
+          echo "$PROG: could not put the previous $FOLIO_PAYLOAD back either; it is kept in $old/x, and running install.sh again installs the payload anew" >&2
+        fi
+        exit 1
       fi
-      tmp=$old
+      tmp=$old # removed on exit
     fi
-    rm -rf -- "$tmp"
   elif ! mv -T -- "$tmp" "$FOLIO_PAYLOAD"; then
-    rm -rf -- "$tmp"
-    return 1
+    exit 1
+  else
+    tmp=
   fi
   echo "installed $FOLIO_PAYLOAD"
-}
+)
 
 # write_manifest <lines...>: atomically, the two header lines (#version=,
 # #repo=) first, then, when the mount-root setting exists, `#config=<its

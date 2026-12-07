@@ -21,14 +21,21 @@
 # mounted".
 #
 # Subtitle: the remote's rclone backend type (drive, onedrive, s3), from
-# `rclone listremotes --long`, run only when something is mounted, never
-# asking for a config password, and cut off after 3 s; when rclone is
-# missing, slow or failing (or timeout(1) is missing), there is no subtitle.
-# Details: "Mount", the folder the remote is mounted at (findmnt, cut off
-# after 1 s: the fuse.rclone mount of "<remote>:" whose folder is named
-# <remote>), left out when it cannot be found (or timeout(1) is missing).
-# Each cut-off command is killed 0.5 s after it is asked to stop, so the
-# whole poll takes at most 2.5 + 3.5 + 1.5 = 7.5 s, inside Folio's 10 s.
+# `rclone listremotes --long`, run only when something is mounted and cut off
+# after 3 s. It runs without RCLONE_PASSWORD_COMMAND and RCLONE_CONFIG_PASS
+# and with RCLONE_ASK_PASSWORD=false, so it can never prompt or run a
+# password command: an encrypted rclone.conf just gives no subtitle. When
+# rclone is missing, slow, failing or prints more than 64 KiB (or timeout(1)
+# is missing), there is no subtitle.
+# Details: "Mount", the folder the remote is mounted at: the fuse.rclone
+# mount of "<remote>:" (findmnt, cut off after 1 s) at exactly the folder
+# this user's ~/Cloud/<remote> leads to (its link read, never followed into
+# the mount, the folder above resolved), so another user's mount of a remote
+# with the same name is never shown. Left out when there is no such mount,
+# or findmnt is slow, failing or prints more than 64 KiB (or timeout(1) is
+# missing). Each cut-off command is killed 0.5 s after it is asked to stop,
+# so the whole poll takes at most 2.5 + 3.5 + 1.5 = 7.5 s, inside Folio's
+# 10 s.
 export LC_ALL=C
 
 [ -n "${HOME:-}" ] || exit 1
@@ -48,6 +55,45 @@ has_timeout() { command -v timeout >/dev/null 2>&1; }
 limited() {
   has_timeout || return 1
   timeout -k 0.5 "$@"
+}
+
+# capped <seconds> <command...>: the command's output, when it succeeds
+# within <seconds> and prints at most 64 KiB (so it fits in one jq argument,
+# well under the kernel's 128 KiB); otherwise nothing, and a failure. The
+# output is cut at the producer: a line "#ok" is added only on success, and
+# reading stops after 64 KiB plus that line, so a longer output loses it.
+capped() {
+  capped_out=$( { limited "$@" </dev/null 2>/dev/null && printf '\n#ok'; } | head -c 65540) || return 1
+  case $capped_out in
+    *'
+#ok') printf '%s\n' "${capped_out%#ok}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# mount_dir <remote>: the folder ~/Cloud/<remote> leads to, with every
+# symlink above it resolved (as findmnt shows mount folders). A link is read
+# (one level, relative to ~/Cloud), never followed: the folder itself is the
+# mount, which may hang. Fails when that folder's parent cannot be resolved.
+mount_dir() {
+  md_path=$HOME/Cloud/$1
+  if [ -L "$md_path" ]; then
+    md_path=$(readlink -- "$md_path") || return 1
+    case $md_path in
+      /*) ;;
+      *) md_path=$HOME/Cloud/$md_path ;;
+    esac
+  fi
+  md_base=${md_path##*/}
+  case $md_base in
+    '' | . | ..) return 1 ;;
+  esac
+  md_parent=$(cd -P "${md_path%/*}/" 2>/dev/null && pwd -P) || return 1
+  case $md_parent in
+    /) printf '/%s\n' "$md_base" ;;
+    /*) printf '%s/%s\n' "$md_parent" "$md_base" ;;
+    *) return 1 ;;
+  esac
 }
 
 # The remotes (sorted: the glob, in the C locale), as the arguments.
@@ -105,10 +151,23 @@ if [ -z "$mounted" ]; then
   exit 0
 fi
 
-types=$(limited 3 env RCLONE_ASK_PASSWORD=false rclone listremotes --long </dev/null 2>/dev/null) || types=
-mounts=$(limited 1 findmnt -r -n -t fuse.rclone -o SOURCE,TARGET </dev/null 2>/dev/null) || mounts=
+types=$(capped 3 env -u RCLONE_PASSWORD_COMMAND -u RCLONE_CONFIG_PASS RCLONE_ASK_PASSWORD=false \
+  rclone listremotes --long) || types=
+mounts=$(capped 1 findmnt -r -n -t fuse.rclone -o SOURCE,TARGET) || mounts=
 
-printf '%s\n' "$mounted" | jq -R -s -c --arg types "$types" --arg mounts "$mounts" '
+# Each mounted remote (valid names: no blanks or wildcards) and the folder
+# its ~/Cloud link leads to ("" when unknown, or not looked up when findmnt
+# listed no rclone mount: no Mount row could match), as pairs of arguments.
+set --
+for r in $mounted; do
+  d=
+  if [ -n "$mounts" ]; then
+    d=$(mount_dir "$r") || d=
+  fi
+  set -- "$@" "$r" "$d"
+done
+
+jq -n -c --arg types "$types" --arg mounts "$mounts" '
   # `rclone listremotes --long`: "<name>: <type> [description]" per line.
   ([$types | split("\n")[]
     | index(":") as $i
@@ -124,10 +183,11 @@ printf '%s\n' "$mounted" | jq -R -s -c --arg types "$types" --arg mounts "$mount
      | select($i != null)
      | {src: .[:$i], dst: .[$i + 1:]}
      | select((.dst | startswith("/")) and (.dst | contains("\\") | not))] as $mnt
-  | {items: [split("\n")[] | select(. != "") | . as $r
+  | $ARGS.positional as $p
+  | {items: [range(0; $p | length; 2) | $p[.] as $r | $p[. + 1] as $dir
       | {id: $r, name: $r, icon: "icons/cloud.svg"}
         + (if $kind[$r] then {subtitle: $kind[$r]} else {} end)
-        + (first($mnt[] | select(.src == "\($r):" and (.dst | endswith("/" + $r)))) // null
+        + (first($mnt[] | select(.src == "\($r):" and $dir != "" and .dst == $dir)) // null
            | if . then {details: [["Mount", .dst]]} else {} end)
         + {open: {path: "~/Cloud/\($r)"}}]}
-'
+' --args "$@"
