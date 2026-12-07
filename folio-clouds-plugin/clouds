@@ -1,0 +1,133 @@
+#!/bin/sh
+# Folio poll of Omarchy Cloud: one item per rclone remote that is mounted
+# right now, in name order, opening at ~/Cloud/<remote>. Nothing else is
+# listed: a remote that is stopped, starting, failing or retrying is the bar
+# widget's and the Configure app's to show (they say what is wrong), and
+# mounting is done there too, never from Folio. With nothing mounted the
+# answer is no items: Folio hides the section and the view says so.
+#
+# The remotes are those set up for mounting, one ~/.config/rclone-mount/
+# <remote>.env each (HOME-fixed, like the units and the bar), named by the
+# one rule (^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$; other .env files are ignored),
+# at most 32, the first by name (the bar's cap). Their units' states come
+# from one `systemctl --user show`, every unit one argument, cut off after
+# 2 s (when timeout(1) is there; systemctl is needed, so without timeout it
+# runs unbounded). A remote is
+# mounted exactly when the bar's Model.js remoteState says "mounted":
+# LoadState empty or "loaded", and ActiveState active, reloading or
+# refreshing (tests/fixtures/mount-states.tsv holds the cases both are tested
+# against). A systemctl that fails or is cut off fails the poll (non-zero:
+# Folio treats it as empty), so a broken user bus never passes for "nothing
+# mounted".
+#
+# Subtitle: the remote's rclone backend type (drive, onedrive, s3), from
+# `rclone listremotes --long`, run only when something is mounted, never
+# asking for a config password, and cut off after 3 s; when rclone is
+# missing, slow or failing (or timeout(1) is missing), there is no subtitle.
+# Details: "Mount", the folder the remote is mounted at (findmnt, cut off
+# after 1 s: the fuse.rclone mount of "<remote>:" whose folder is named
+# <remote>), left out when it cannot be found (or timeout(1) is missing).
+# Each cut-off command is killed 0.5 s after it is asked to stop, so the
+# whole poll takes at most 2.5 + 3.5 + 1.5 = 7.5 s, inside Folio's 10 s.
+export LC_ALL=C
+
+[ -n "${HOME:-}" ] || exit 1
+max=32
+
+valid_remote() {
+  case $1 in
+    '' | [!A-Za-z0-9]* | *[!A-Za-z0-9_.-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 64 ]
+}
+
+has_timeout() { command -v timeout >/dev/null 2>&1; }
+
+# limited <seconds> <command...>: the command, stopped after <seconds> (and
+# killed 0.5 s later); fails when timeout(1) is missing.
+limited() {
+  has_timeout || return 1
+  timeout -k 0.5 "$@"
+}
+
+# The remotes (sorted: the glob, in the C locale), as the arguments.
+set --
+for f in "$HOME"/.config/rclone-mount/*.env; do
+  [ -f "$f" ] || continue
+  r=${f##*/}
+  r=${r%.env}
+  valid_remote "$r" || continue
+  set -- "$@" "$r"
+  [ "$#" -ge "$max" ] && break
+done
+
+if [ "$#" -eq 0 ]; then
+  printf '{"items":[]}\n'
+  exit 0
+fi
+
+# Each remote becomes its unit, in the same order.
+for r in "$@"; do
+  set -- "$@" "rclone-mount@$r.service"
+  shift
+done
+
+if has_timeout; then
+  show=$(limited 2 systemctl --user show -p Id,LoadState,ActiveState -- "$@") || exit 1
+else
+  show=$(systemctl --user show -p Id,LoadState,ActiveState -- "$@") || exit 1
+fi
+
+# The mounted remotes, one per line. `systemctl show` prints blocks of
+# Key=Value lines separated by blank lines; a unit's first block counts (as in
+# Model.js parseShow), and a unit missing from the answer is not mounted.
+mounted=$(printf '%s\n' "$show" | jq -R -s -r '
+  (reduce (split("\n")[], "") as $line ({cur: {}, all: {}};
+     if $line == "" then
+       (.cur.Id // "") as $id
+       | (if $id != "" and (.all | has($id) | not) then .all[$id] = .cur else . end)
+       | .cur = {}
+     else
+       ($line | index("=")) as $i
+       | if $i != null and $i > 0 then .cur[$line[:$i]] = $line[$i + 1:] else . end
+     end)
+   | .all) as $units
+  | $ARGS.positional[]
+  | select(($units[.] // null) as $u
+      | $u != null
+        and (($u.LoadState // "") | . == "" or . == "loaded")
+        and (($u.ActiveState // "") | . == "active" or . == "reloading" or . == "refreshing"))
+  | ltrimstr("rclone-mount@") | rtrimstr(".service")
+' --args "$@") || exit 1
+
+if [ -z "$mounted" ]; then
+  printf '{"items":[]}\n'
+  exit 0
+fi
+
+types=$(limited 3 env RCLONE_ASK_PASSWORD=false rclone listremotes --long </dev/null 2>/dev/null) || types=
+mounts=$(limited 1 findmnt -r -n -t fuse.rclone -o SOURCE,TARGET </dev/null 2>/dev/null) || mounts=
+
+printf '%s\n' "$mounted" | jq -R -s -c --arg types "$types" --arg mounts "$mounts" '
+  # `rclone listremotes --long`: "<name>: <type> [description]" per line.
+  ([$types | split("\n")[]
+    | index(":") as $i
+    | select($i != null and $i > 0)
+    | {key: (.[:$i] | gsub("^[ \t]+|[ \t]+$"; "")),
+       value: ([.[$i + 1:] | splits("[ \t]+") | select(. != "")] | first // "")}
+    | select(.value | test("^[A-Za-z0-9_.-]{1,32}$"))]
+   | from_entries) as $kind
+  # findmnt -r: "<source> <target>", special characters escaped (\x20); a
+  # target holding an escape is no mount root (they have no such characters).
+  | [$mounts | split("\n")[]
+     | index(" ") as $i
+     | select($i != null)
+     | {src: .[:$i], dst: .[$i + 1:]}
+     | select((.dst | startswith("/")) and (.dst | contains("\\") | not))] as $mnt
+  | {items: [split("\n")[] | select(. != "") | . as $r
+      | {id: $r, name: $r, icon: "icons/cloud.svg"}
+        + (if $kind[$r] then {subtitle: $kind[$r]} else {} end)
+        + (first($mnt[] | select(.src == "\($r):" and (.dst | endswith("/" + $r)))) // null
+           | if . then {details: [["Mount", .dst]]} else {} end)
+        + {open: {path: "~/Cloud/\($r)"}}]}
+'

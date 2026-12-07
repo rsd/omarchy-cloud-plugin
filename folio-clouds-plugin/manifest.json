@@ -1,0 +1,8 @@
+{
+  "folio": 1,
+  "requires": ["systemctl", "jq"],
+  "poll": { "command": ["./clouds"], "every": 5 },
+  "section": { "title": "Clouds", "rows": "all" },
+  "view": { "title": "Clouds", "label": "All Clouds", "icon": "icons/cloud.svg",
+            "empty": "No clouds are mounted" }
+}

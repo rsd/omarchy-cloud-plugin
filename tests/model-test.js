@@ -636,6 +636,27 @@ test("remoteState maps ActiveState/SubState", () => {
   assert.strictEqual(st({ ActiveState: "weird<b>" }).state, "unknown")
 })
 
+// The cases the Folio Clouds poll (folio-clouds-plugin/clouds) is tested
+// against too (tests/scripts-test.sh: listed exactly when "mounted"), so the
+// two mappings cannot drift.
+test("remoteState: every case of tests/fixtures/mount-states.tsv", () => {
+  const lines = fs.readFileSync(path.join(pluginDir, "tests", "fixtures", "mount-states.tsv"), "utf8")
+    .split("\n").filter(l => l !== "" && !l.startsWith("#"))
+  assert.ok(lines.length >= 20, "fixture has " + lines.length + " cases")
+  const states = new Set()
+  for (const line of lines) {
+    const f = line.split("\t")
+    assert.strictEqual(f.length, 5, "malformed fixture line: " + JSON.stringify(line))
+    const unit = {}
+    ;["LoadState", "ActiveState", "SubState", "Result"].forEach((k, i) => { if (f[i] !== "-") unit[k] = f[i] })
+    const st = f.slice(0, 4).every(v => v === "-") ? model.remoteState(undefined) : model.remoteState(unit)
+    assert.strictEqual(st.state, f[4], line)
+    assert.strictEqual(st.mounted, f[4] === "mounted", line)
+    states.add(st.state)
+  }
+  assert.deepStrictEqual([...states].sort(), ["failed", "mounted", "starting", "stopped", "stopping", "unknown"])
+})
+
 test("rows, aggregate state, icon and tooltip", () => {
   const units = model.parseShow(show(block(), block({ Id: "rclone-mount@onedrive.service" }), sentinel()))
   let rows = model.remoteRows(["onedrive", "gdrive"], units, { gdrive: 2048 })

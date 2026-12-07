@@ -86,6 +86,43 @@
 #      failing, missing, not clearing it: the fusermount3 -uz hint), a hung
 #      mount point, mkdir failing with nothing in the way, realpath failing
 #      or hung; every line of resolved-roots.tsv end to end.
+#   7. Folio Clouds' poll (folio-clouds-plugin/clouds), on a PATH of
+#      stand-ins only (systemctl: unit states from files; rclone and
+#      findmnt: canned answers, slow or failing on demand; jq, timeout and
+#      env linked in), so the real rclone, findmnt and units are never
+#      reached: sh -n, shellcheck, the plugin folder's files, the manifest
+#      (poll every 5 s, an all-rows Clouds section, a Clouds view saying no
+#      clouds are mounted, no places, no actions), the icon; the poll's JSON
+#      (each answer one object, checked with jq) for no remotes, every line
+#      of tests/fixtures/mount-states.tsv (the cases Model.js remoteState is
+#      tested against too: listed exactly when "mounted"), a mix of mounted,
+#      stopped, failed, failed-retrying and starting remotes with invalid
+#      .env names (only the mounted ones, in C order, each item exact: the
+#      backend type as subtitle, the mount folder as details, opening
+#      ~/Cloud/<remote>; never a run, never places), one systemctl call with
+#      each unit one argument, none mounted (no rclone call), rclone missing,
+#      failing or slow (subtitle omitted, the poll well inside Folio's 10 s),
+#      no timeout(1), findmnt lines that are not the remote's mount or
+#      findmnt hanging too, the 32-remote cap, a failing or hanging systemctl
+#      (cut off) or no HOME failing the poll.
+#   8. bin/install-folio-clouds-plugin-support.sh, on a PATH of linked tools
+#      (with or without a folio stand-in): usage errors; every status word
+#      and its exit code (folio-missing first, not-installed, installed,
+#      outdated by content, mode, an extra or a missing file); install from
+#      the checkout (755/644 whatever the umask, Folio's plugins folder made
+#      755, a path with spaces, a relative XDG_DATA_HOME ignored), an
+#      up-to-date copy left alone, the update of an outdated copy (mv
+#      --exchange, and the two-rename fallback when mv refuses it), no
+#      temporary folder left; install refused without Folio; uninstall
+#      (only the plugin folder, without Folio too, nothing to do when
+#      absent); a symlink or a file in the plugin's place refused by install
+#      and uninstall ("not installing" / "not removing"; status: no word, why
+#      on stderr, exit 1), and the same for a folder, or a subfolder, not
+#      owned by you (a read-only bind mount of a root-owned folder, seen from
+#      a user namespace: skipped where unshare cannot do that); run as an installed
+#      copy: the payload under $XDG_DATA_HOME/omarchy-cloud, missing (install
+#      exit 1, status exit 1 without a word when there is something to
+#      compare) or holding a symlink (refused).
 
 # The checks are eval'd single-quoted strings, expanded when they run: the
 # variables they read look unused to shellcheck, and the quotes are on purpose.
@@ -107,8 +144,11 @@ ROOTS_TSV=$PLUGIN_DIR/tests/fixtures/roots.tsv
 HOMES_TSV=$PLUGIN_DIR/tests/fixtures/homes.tsv
 RESOLVED_TSV=$PLUGIN_DIR/tests/fixtures/resolved-roots.tsv
 FILES_TSV=$PLUGIN_DIR/tests/fixtures/files-lines.tsv
+STATES_TSV=$PLUGIN_DIR/tests/fixtures/mount-states.tsv
 FAILURES=0
 SCRATCH=$(mktemp -d) || exit 1
+# Never the real one (Folio Clouds follows it); fresh() moves it per test.
+export XDG_DATA_HOME=$SCRATCH/xdg-data
 trap 'rm -rf "$SCRATCH"' EXIT
 
 pass() { echo "ok   $1"; }
@@ -2668,6 +2708,464 @@ runc "$MOUNT" start od "$MR" "$MH" --
 check "rclone-mount start, no command after --: exit 78" rc_is 78
 runc "$MOUNT" frobnicate od "$MR" "$MH"
 check "rclone-mount, unknown mode: exit 64" rc_is 64
+
+# --- 7. Folio Clouds' poll (folio-clouds-plugin/clouds) -----------------------
+# A PATH of stand-ins only (FBASE), so nothing real is reached: systemctl
+# `show` prints one block per unit after --, Id first, then the lines of
+# $FAKE_UNITS/<unit> (no file: a loaded, inactive instance; a file holding
+# NONE: no block at all); FAKE_SHOW_RC fails it, FAKE_SHOW_SLOW=1 hangs it.
+# findmnt prints FAKE_FINDMNT, or hangs (FAKE_FINDMNT_SLOW=1). rclone (in FRCLONE, added to PATH where wanted) prints
+# FAKE_TYPES, or fails (FAKE_RCLONE=fail) or hangs (FAKE_RCLONE=slow). Each
+# logs its argv; rclone also logs its RCLONE_ASK_PASSWORD.
+FBASE=$SCRATCH/folio-base
+FRCLONE=$SCRATCH/folio-rclone
+FNOTIMEOUT=$SCRATCH/folio-notimeout
+mkdir -p "$FBASE" "$FRCLONE" "$FNOTIMEOUT"
+cat >"$FBASE/systemctl" <<'EOF'
+#!/bin/bash
+{ printf 'systemctl'; printf ' %q' "$@"; printf '\n'; } >>"$FAKE_LOG/systemctl"
+if [[ ${FAKE_SHOW_RC:-0} != 0 ]]; then echo "Failed to connect to bus" >&2; exit "$FAKE_SHOW_RC"; fi
+[[ -n ${FAKE_SHOW_SLOW:-} ]] && exec /usr/bin/sleep 30
+units=() after=0
+for a; do
+  if ((after)); then units+=("$a"); elif [[ $a == -- ]]; then after=1; fi
+done
+first=1
+for u in "${units[@]}"; do
+  f=$FAKE_UNITS/$u
+  [[ -f $f && $(<"$f") == NONE ]] && continue
+  ((first)) || echo
+  first=0
+  echo "Id=$u"
+  if [[ -f $f ]]; then /usr/bin/cat "$f"; else printf 'LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\n'; fi
+done
+EOF
+cat >"$FBASE/findmnt" <<'EOF'
+#!/bin/bash
+{ printf 'findmnt'; printf ' %q' "$@"; printf '\n'; } >>"$FAKE_LOG/findmnt"
+[[ -n ${FAKE_FINDMNT_SLOW:-} ]] && exec /usr/bin/sleep 30
+printf '%b' "${FAKE_FINDMNT:-}"
+EOF
+cat >"$FRCLONE/rclone" <<'EOF'
+#!/bin/bash
+{ printf 'rclone'; printf ' %q' "$@"; printf ' ASK=%s\n' "${RCLONE_ASK_PASSWORD-unset}"; } >>"$FAKE_LOG/rclone"
+case ${FAKE_RCLONE:-} in
+  fail) echo "Failed to load config file" >&2; exit 1 ;;
+  slow) exec /usr/bin/sleep 30 ;;
+esac
+printf '%b' "${FAKE_TYPES:-}"
+EOF
+chmod +x "$FBASE/systemctl" "$FBASE/findmnt" "$FRCLONE/rclone"
+for tool in jq env timeout; do ln -s "$(command -v "$tool")" "$FBASE/$tool"; done
+for f in "$FBASE"/*; do [[ ${f##*/} == timeout ]] || ln -s "$f" "$FNOTIMEOUT/${f##*/}"; done
+FOLIO_DIR=$PLUGIN_DIR/folio-clouds-plugin
+FOLIO_POLL=$FOLIO_DIR/clouds
+
+# ffresh: fresh, plus an empty unit-state dir and the env dir; the canned
+# answers of a normal machine (three remotes known to rclone, gdrive and
+# s3-lake mounted at /mnt/cloud).
+ffresh() {
+  fresh
+  export FAKE_UNITS=$T/units
+  mkdir -p "$FAKE_UNITS" "$HOME/.config/rclone-mount"
+  : >"$FAKE_LOG/systemctl"
+  unset FAKE_SHOW_RC FAKE_SHOW_SLOW FAKE_RCLONE FAKE_FINDMNT_SLOW
+  export FAKE_TYPES='gdrive:      drive\nonedrive:    onedrive\ns3-lake:     s3       Photos bucket\n'
+  export FAKE_FINDMNT='gdrive: /mnt/cloud/gdrive\ns3-lake: /mnt/cloud/s3-lake\n'
+}
+# remote <name> [Key=Value...]: its env file and, with properties, its unit's state.
+remote() {
+  local r=$1
+  shift
+  printf 'RCLONE_VFS_CACHE_MAX_SIZE=5G\n' >"$HOME/.config/rclone-mount/$r.env"
+  (($#)) && printf '%s\n' "$@" >"$FAKE_UNITS/rclone-mount@$r.service"
+  return 0
+}
+MOUNTED=(LoadState=loaded ActiveState=active SubState=running Result=success)
+# fpoll [PATH]: the poll, as Folio runs it (no input, in the plugin folder),
+# capped at Folio's 10 s; OUT = stdout, ERR = stderr, RC, SECS = whole seconds taken.
+fpoll() {
+  local start=$SECONDS
+  OUT=$(cd "$FOLIO_DIR" && PATH=${1:-$FRCLONE:$FBASE} /usr/bin/timeout 10 ./clouds </dev/null 2>"$T/err")
+  RC=$? SECS=$((SECONDS - start)) ERR=$(cat "$T/err")
+}
+# jout <jq filter>: OUT is exactly one JSON object, with no places, no run,
+# only the item keys Folio knows, and the filter holds on it.
+jout() {
+  jq -e -s 'length == 1 and (.[0] | type == "object" and (has("places") | not)
+    and all(.items[]?; (keys - ["details", "icon", "id", "name", "open", "subtitle"]) == [] and (.open | has("run") | not)))' \
+    <<<"$OUT" >/dev/null && jq -e "$1" <<<"$OUT" >/dev/null
+}
+fcalls() { cat "$FAKE_LOG/$1" 2>/dev/null | grep -c .; }
+item() { # item <remote> [subtitle] [mount]: the exact item expected
+  jq -n -c --arg r "$1" --arg s "${2:-}" --arg m "${3:-}" '{id: $r, name: $r, icon: "icons/cloud.svg"}
+    + (if $s != "" then {subtitle: $s} else {} end) + (if $m != "" then {details: [["Mount", $m]]} else {} end)
+    + {open: {path: "~/Cloud/\($r)"}}'
+}
+
+check "sh -n folio-clouds-plugin/clouds" sh -n "$FOLIO_POLL"
+check "folio-clouds-plugin/clouds is executable" test -x "$FOLIO_POLL"
+check "folio-clouds-plugin/clouds is a POSIX sh script" eval '[[ $(head -n 1 "$FOLIO_POLL") == "#!/bin/sh" ]]'
+if [[ -n ${SHELLCHECK_BIN:-} ]]; then
+  check "shellcheck folio-clouds-plugin/clouds (as sh)" "$SHELLCHECK_BIN" -s sh "$FOLIO_POLL"
+fi
+check "folio-clouds-plugin/ holds the manifest, the poll and the icon, nothing else (no run command)" \
+  eval '[[ $(cd "$FOLIO_DIR" && find . -mindepth 1 | LC_ALL=C sort | paste -sd " ") == "./clouds ./icons ./icons/cloud.svg ./manifest.json" ]]'
+check "manifest.json: folio 1, requires systemctl and jq, polls ./clouds every 5 s, an all-rows Clouds section, a Clouds view" \
+  eval 'jq -e ".folio == 1 and .requires == [\"systemctl\", \"jq\"] and .poll == {command: [\"./clouds\"], every: 5}
+    and .section == {title: \"Clouds\", rows: \"all\"} and .view.title == \"Clouds\" and .view.icon == \"icons/cloud.svg\"
+    and (.view.empty | test(\"^No clouds are mounted\"))" "$FOLIO_DIR/manifest.json" >/dev/null'
+check "manifest.json: nothing but folio, requires, poll, section and view (no places, actions or details)" \
+  eval 'jq -e "keys == [\"folio\", \"poll\", \"requires\", \"section\", \"view\"]" "$FOLIO_DIR/manifest.json" >/dev/null'
+check "icons/cloud.svg: a 24-unit square, strokes 1.6 wide in #000, as Folio's plugin docs draw them" \
+  eval 'grep -q "viewBox=\"0 0 24 24\"" "$FOLIO_DIR/icons/cloud.svg" && grep -q "stroke-width=\"1.6\"" "$FOLIO_DIR/icons/cloud.svg" && grep -q "stroke=\"#000\"" "$FOLIO_DIR/icons/cloud.svg"'
+
+# No remotes: no env dir, then an empty one. Nothing asked of anyone.
+ffresh
+rmdir "$HOME/.config/rclone-mount"
+fpoll
+check "poll, no env dir: {\"items\":[]}, exit 0, nothing run" \
+  eval 'rc_is 0 && jout ". == {items: []}" && (($(fcalls systemctl) + $(fcalls rclone) == 0))'
+mkdir -p "$HOME/.config/rclone-mount"
+fpoll
+check "poll, empty env dir: {\"items\":[]}, exit 0, nothing run" eval 'rc_is 0 && jout ". == {items: []}" && (($(fcalls systemctl) == 0))'
+# HOME-fixed: an env file under XDG_CONFIG_HOME is no remote.
+mkdir -p "$XDG_CONFIG_HOME/rclone-mount" && : >"$XDG_CONFIG_HOME/rclone-mount/gdrive.env"
+printf '%s\n' "${MOUNTED[@]}" >"$FAKE_UNITS/rclone-mount@gdrive.service"
+fpoll
+check "poll ignores XDG_CONFIG_HOME/rclone-mount" eval 'rc_is 0 && jout ". == {items: []}"'
+
+# Every line of mount-states.tsv as gdrive's state: listed exactly when "mounted".
+fs_bad=() fs_n=0 fs_listed=0
+while IFS=$'\t' read -r load active sub result state; do
+  [[ -z $load || $load == \#* ]] && continue
+  fs_n=$((fs_n + 1))
+  ffresh
+  props=()
+  [[ $load != - ]] && props+=("LoadState=$load")
+  [[ $active != - ]] && props+=("ActiveState=$active")
+  [[ $sub != - ]] && props+=("SubState=$sub")
+  [[ $result != - ]] && props+=("Result=$result")
+  if ((${#props[@]})); then remote gdrive "${props[@]}"; else remote gdrive NONE; fi
+  fpoll
+  if [[ $state == mounted ]]; then
+    fs_listed=$((fs_listed + 1))
+    rc_is 0 && jout ".items == [$(item gdrive drive /mnt/cloud/gdrive)]" || fs_bad+=("$load/$active/$sub/$result")
+  else
+    rc_is 0 && jout '. == {items: []}' && (($(fcalls rclone) == 0)) || fs_bad+=("$load/$active/$sub/$result")
+  fi
+done <"$STATES_TSV"
+check "mount-states.tsv: listed exactly when remoteState says mounted ($fs_n cases, $fs_listed listed${fs_bad:+; wrong: ${fs_bad[*]}})" \
+  eval '((fs_n >= 20 && fs_listed >= 4 && ${#fs_bad[@]} == 0))'
+
+# A mix of every kind, with .env files that are not remotes.
+ffresh
+remote onedrive LoadState=loaded ActiveState=inactive SubState=dead Result=success
+remote gdrive "${MOUNTED[@]}"
+remote lake LoadState=loaded ActiveState=failed SubState=failed Result=exit-code
+remote media LoadState=loaded ActiveState=activating SubState=auto-restart Result=exit-code
+remote Work LoadState=loaded ActiveState=activating SubState=start Result=success
+remote s3-lake LoadState=loaded ActiveState=reloading SubState=running Result=success
+remote Zeta "${MOUNTED[@]}"
+for bad in "a b" ".hidden" "-x" "naïve" "a;b" "$(printf 'x%.0s' {1..65})"; do
+  : >"$HOME/.config/rclone-mount/$bad.env"
+  printf '%s\n' "${MOUNTED[@]}" >"$FAKE_UNITS/rclone-mount@$bad.service"
+done
+: >"$HOME/.config/rclone-mount/.env"
+: >"$HOME/.config/rclone-mount/notes.conf"
+mkdir "$HOME/.config/rclone-mount/dir.env"
+fpoll
+check "poll, a mix: one JSON object, exit 0, nothing on stderr" eval 'rc_is 0 && jout "true" && [[ -z $ERR ]]'
+check "poll, a mix: only the mounted remotes, in C order, each item exact (type, mount folder, ~/Cloud/<remote>)" \
+  jout ".items == [$(item Zeta), $(item gdrive drive /mnt/cloud/gdrive), $(item s3-lake s3 /mnt/cloud/s3-lake)]"
+expected="systemctl$(q --user show -p Id,LoadState,ActiveState -- rclone-mount@Work.service rclone-mount@Zeta.service \
+  rclone-mount@gdrive.service rclone-mount@lake.service rclone-mount@media.service rclone-mount@onedrive.service \
+  rclone-mount@s3-lake.service)"
+check "poll, a mix: one systemctl show, each unit one argument after --" eval '[[ $(log systemctl) == "$expected" ]]'
+check "poll, a mix: rclone listremotes --long once, never asking for a password" \
+  eval '[[ $(log rclone) == "rclone listremotes --long ASK=false" ]]'
+check "poll, a mix: findmnt once, for fuse.rclone mounts only" \
+  eval '[[ $(log findmnt) == "findmnt$(q -r -n -t fuse.rclone -o SOURCE,TARGET)" ]]'
+
+# None mounted: no items (Folio hides the section, the view says so), rclone not run.
+ffresh
+remote gdrive LoadState=loaded ActiveState=failed SubState=failed Result=exit-code
+remote od LoadState=loaded ActiveState=activating SubState=auto-restart Result=exit-code
+remote s3-lake
+fpoll
+check "poll, none mounted: {\"items\":[]}, exit 0, rclone and findmnt not run" \
+  eval 'rc_is 0 && jout ". == {items: []}" && (($(fcalls rclone) + $(fcalls findmnt) == 0))'
+
+# rclone unavailable: listed without a subtitle.
+ffresh
+remote gdrive "${MOUNTED[@]}"
+fpoll "$FBASE"
+check "poll, rclone not on PATH: listed, no subtitle, the mount folder still shown" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive "" /mnt/cloud/gdrive)]"'
+FAKE_RCLONE=fail fpoll
+check "poll, rclone failing: listed, no subtitle" eval 'rc_is 0 && jout ".items == [$(item gdrive "" /mnt/cloud/gdrive)]"'
+FAKE_RCLONE=slow fpoll
+check "poll, rclone hanging: cut off, listed without a subtitle, well inside Folio's 10 s ($SECS s)" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive "" /mnt/cloud/gdrive)]" && ((SECS <= 6))'
+FAKE_RCLONE=slow FAKE_FINDMNT_SLOW=1 fpoll
+check "poll, rclone and findmnt both hanging: each cut off, listed without subtitle and details, well inside Folio's 10 s ($SECS s)" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive)]" && ((SECS <= 6))'
+FAKE_TYPES='gdrive: dri<ve>\n' fpoll
+check "poll, a backend type that is not a plain word: no subtitle" eval 'rc_is 0 && jout ".items == [$(item gdrive "" /mnt/cloud/gdrive)]"'
+FAKE_TYPES='other: drive\n  gdrive : onedrive  Work drive\n' fpoll
+check "poll, listremotes padding and a description: the type alone" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive onedrive /mnt/cloud/gdrive)]"'
+: >"$FAKE_LOG/rclone"
+fpoll "$FRCLONE:$FNOTIMEOUT"
+check "poll, no timeout(1): rclone and findmnt not run unbounded, listed without subtitle and details" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive)]" && (($(fcalls rclone) == 0))'
+
+# The mount folder: only the fuse.rclone mount of "<remote>:" whose folder is named <remote>.
+FAKE_FINDMNT='gdrive:sub /x/gdrive\nother: /mnt/cloud/gdrive\ngdrive: /elsewhere\ngdrive: /mnt/my\\x20cloud/gdrive\ngdrive: /srv/c/gdrive\n' fpoll
+check "poll, findmnt: other sources, another folder name and an escaped path skipped; the remote's mount shown" \
+  eval 'rc_is 0 && jout ".items == [$(item gdrive drive /srv/c/gdrive)]"'
+FAKE_FINDMNT='' fpoll
+check "poll, no mount found: no details" eval 'rc_is 0 && jout ".items == [$(item gdrive drive)]"'
+
+# At most 32 remotes (the bar's cap), the first 32 by name.
+ffresh
+for i in $(seq -w 1 40); do remote "r$i" "${MOUNTED[@]}"; done
+fpoll
+check "poll: 40 mounted remotes, the first 32 by name listed" \
+  jout '[.items[].id] == [range(1; 33) | "r\(if . < 10 then "0" else "" end)\(.)"]'
+
+# A failing systemctl fails the poll (Folio: empty), never "none mounted".
+ffresh
+remote gdrive "${MOUNTED[@]}"
+FAKE_SHOW_RC=1 fpoll
+check "poll: systemctl show failing fails the poll (non-zero, nothing printed)" eval '! rc_is 0 && [[ -z $OUT ]]'
+FAKE_SHOW_SLOW=1 fpoll
+check "poll: systemctl show hanging: cut off, the poll fails (non-zero, nothing printed) well inside Folio's 10 s ($SECS s)" \
+  eval '! rc_is 0 && ! rc_is 124 && [[ -z $OUT ]] && ((SECS <= 4))'
+OUT=$(cd "$FOLIO_DIR" && env -u HOME PATH="$FRCLONE:$FBASE" ./clouds 2>/dev/null)
+RC=$?
+check "poll: no HOME fails the poll" eval '! rc_is 0 && [[ -z $OUT ]]'
+
+# --- 8. bin/install-folio-clouds-plugin-support.sh ----------------------------
+# FTOOLS: links to the tools the script uses, and no folio; FFOLIO adds a
+# folio stand-in (never run). FMV: a mv that refuses --exchange (an older
+# coreutils, or a filesystem without RENAME_EXCHANGE) and logs its argv.
+FSCRIPT=$PLUGIN_DIR/bin/install-folio-clouds-plugin-support.sh
+FTOOLS=$SCRATCH/fs-tools
+FFOLIO=$SCRATCH/fs-folio
+FMV=$SCRATCH/fs-mv
+mkdir -p "$FTOOLS" "$FFOLIO" "$FMV"
+for tool in bash env find sort cmp mktemp cp chmod mv rm rmdir mkdir readlink dirname sed grep cat; do
+  ln -s "$(command -v "$tool")" "$FTOOLS/$tool"
+done
+printf '#!/bin/sh\nexit 0\n' >"$FFOLIO/folio"
+cat >"$FMV/mv" <<'EOF'
+#!/bin/bash
+{ printf 'mv'; printf ' %q' "$@"; printf '\n'; } >>"$FAKE_LOG/mv"
+for a; do [[ $a == --exchange ]] && { echo "mv: unrecognized option '--exchange'" >&2; exit 1; }; done
+exec /usr/bin/mv "$@"
+EOF
+chmod +x "$FFOLIO/folio" "$FMV/mv"
+WITH_FOLIO=$FFOLIO:$FTOOLS
+
+# sfresh: fresh, XDG_DATA_HOME in the scratch dir (away from HOME).
+sfresh() {
+  fresh
+  export XDG_DATA_HOME=$T/data
+  FP=$T/data/folio/plugins/cloud
+}
+# srun <PATH> <args...>: the script from the checkout (or $SCRIPT_AT); OUT =
+# stdout, ERR = stderr, RC.
+srun() {
+  local p=$1
+  shift
+  OUT=$(PATH=$p "${SCRIPT_AT:-$FSCRIPT}" "$@" 2>"$T/err")
+  RC=$? ERR=$(cat "$T/err")
+}
+# ftree <dir>: "<type> <mode> <sha256|-> <path>" for dir (".") and everything in it.
+ftree() {
+  local p
+  (cd "$1" && find . | LC_ALL=C sort) | while IFS= read -r p; do
+    if [[ -f $1/$p ]]; then echo "f $(stat -c %a "$1/$p") $(sha256sum <"$1/$p" | cut -c1-64) $p"
+    else echo "$(stat -c %F "$1/$p" | tr ' ' _) $(stat -c %a "$1/$p") - $p"; fi
+  done
+}
+# installed_ok [payload]: FP holds the payload, folders and executables 755,
+# other files 644.
+installed_ok() {
+  local want
+  want=$(ftree "${1:-$FOLIO_DIR}" | sed -E 's/^f 7[0-7]{2} /f 755 /; s/^f 6[0-7]{2} /f 644 /; s/^directory [0-7]+ /directory 755 /')
+  [[ ! -L $FP && $(ftree "$FP") == "$want" ]] || { diff <(echo "$want") <(ftree "$FP") | sed 's/^/     /' | head -6; return 1; }
+}
+no_temp() { [[ -z $(find "${FP%/*}" -maxdepth 1 -name '.cloud.*' 2>/dev/null) ]]; }
+word_is() { [[ $OUT == "$1" ]] && rc_is "$2"; } # word_is <word> <exit code>
+
+check "bash -n bin/install-folio-clouds-plugin-support.sh" bash -n "$FSCRIPT"
+sfresh
+srun "$WITH_FOLIO"
+check "folio script: no command: usage, exit 64" eval 'rc_is 64 && [[ -z $OUT && $ERR == *usage* ]]'
+srun "$WITH_FOLIO" frobnicate
+check "folio script: an unknown command: exit 64" rc_is 64
+srun "$WITH_FOLIO" status extra
+check "folio script: an extra argument: exit 64" rc_is 64
+
+srun "$FTOOLS" status
+check "status, no folio on PATH: folio-missing, exit 5" word_is folio-missing 5
+srun "$WITH_FOLIO" status
+check "status, nothing installed: not-installed, exit 4" word_is not-installed 4
+srun "$FTOOLS" install
+check "install without Folio: refused, exit 5, nothing written" eval 'rc_is 5 && [[ $ERR == *"Folio is not installed"* && ! -e $T/data ]]'
+
+(umask 077 && srun "$WITH_FOLIO" install && declare -p OUT ERR RC >"$T/res")
+# shellcheck source=/dev/null
+. "$T/res"
+check "install (umask 077): exit 0, says to press F5 in Folio" eval 'rc_is 0 && [[ $OUT == *"installed in $FP"*"F5 in Folio"* ]]'
+check "install: the payload with modes 755/644, the plugin folder 755" installed_ok
+check "install: Folio's plugins folder made 755" eval '[[ $(stat -c %a "$T/data/folio/plugins") == 755 ]]'
+check "install: no temporary folder left" no_temp
+srun "$WITH_FOLIO" status
+check "status after install: installed, exit 0" word_is installed 0
+srun "$FTOOLS" status
+check "status, installed but no folio on PATH: folio-missing, exit 5" word_is folio-missing 5
+ino=$(stat -c %i "$FP")
+srun "$WITH_FOLIO" install
+check "install, up to date: exit 0, says so, the folder untouched" \
+  eval 'rc_is 0 && [[ $OUT == *"up to date"* && $(stat -c %i "$FP") == "$ino" ]]'
+
+# outdated, each way, then updated.
+fo_bad=()
+for how in content mode extra missing dirmode; do
+  srun "$WITH_FOLIO" install >/dev/null
+  case $how in
+    content) echo '# edited' >>"$FP/clouds" ;;
+    mode) chmod 664 "$FP/manifest.json" ;;
+    extra) echo x >"$FP/icons/old.svg" ;;
+    missing) rm "$FP/icons/cloud.svg" ;;
+    dirmode) chmod 775 "$FP" ;;
+  esac
+  srun "$WITH_FOLIO" status
+  word_is outdated 3 || fo_bad+=("status/$how")
+  srun "$WITH_FOLIO" install
+  { rc_is 0 && [[ $OUT == *"updated in $FP"*"F5 in Folio"* ]] && installed_ok && no_temp; } || fo_bad+=("install/$how")
+done
+check "outdated by content, mode, an extra file, a missing file or the folder's mode: status outdated (exit 3), install updates it${fo_bad:+ (wrong: ${fo_bad[*]})}" \
+  eval '((${#fo_bad[@]} == 0))'
+srun "$WITH_FOLIO" status
+check "status after the updates: installed" word_is installed 0
+
+# The two-rename fallback, where mv --exchange is refused.
+echo '# edited' >>"$FP/clouds"
+: >"$FAKE_LOG/mv"
+srun "$FMV:$WITH_FOLIO" install
+check "update when mv --exchange is refused: two renames, updated, no temporary folder left" \
+  eval 'rc_is 0 && installed_ok && no_temp && grep -q -- --exchange "$FAKE_LOG/mv" && (($(grep -vc -- --exchange "$FAKE_LOG/mv") == 2))'
+
+# uninstall: only the plugin folder; without Folio too.
+mkdir -p "$T/data/folio/plugins/other" && echo keep >"$T/data/folio/plugins/other/manifest.json"
+srun "$FTOOLS" uninstall
+check "uninstall (no folio on PATH): exit 0, the plugin folder gone, says to press F5" \
+  eval 'rc_is 0 && [[ ! -e $FP && ! -L $FP && $OUT == *"removed from $FP"*F5* ]] && no_temp'
+check "uninstall: another plugin and the plugins folder kept" eval '[[ $(cat "$T/data/folio/plugins/other/manifest.json") == keep ]]'
+srun "$WITH_FOLIO" status
+check "status after uninstall: not-installed, exit 4" word_is not-installed 4
+srun "$WITH_FOLIO" uninstall
+check "uninstall, nothing installed: exit 0, says so" eval 'rc_is 0 && [[ $OUT == *"not installed"* ]]'
+
+# A symlink, or a file, in the plugin's place: refused, left as it is.
+mkdir -p "$T/mine" && echo mine >"$T/mine/manifest.json"
+ln -s "$T/mine" "$FP"
+srun "$WITH_FOLIO" status
+check "status, a symlink at the plugin folder: no word, exit 1, why on stderr (one line)" \
+  eval 'rc_is 1 && [[ -z $OUT && $ERR == *"$FP is a symlink"*"remove it yourself"* && $(wc -l <"$T/err") == 1 ]]'
+srun "$WITH_FOLIO" uninstall
+check "uninstall refuses a symlink: exit 1, not removing, the link and its target kept" \
+  eval 'rc_is 1 && [[ $ERR == *"symlink"*"; not removing (remove it yourself)" && -L $FP && $(cat "$T/mine/manifest.json") == mine ]]'
+srun "$WITH_FOLIO" install
+check "install refuses a symlink: exit 1, not installing, the link and its target kept" \
+  eval 'rc_is 1 && [[ $ERR == *"symlink"*"; not installing (remove it yourself)" && -L $FP && $(ls "$T/mine") == manifest.json ]] && no_temp'
+rm "$FP" && echo file >"$FP"
+srun "$WITH_FOLIO" status
+check "status, a file at the plugin folder: no word, exit 1, why on stderr" \
+  eval 'rc_is 1 && [[ -z $OUT && $ERR == *"$FP is not a folder"* ]]'
+srun "$WITH_FOLIO" install
+check "install refuses a file at the plugin folder: exit 1, kept" eval 'rc_is 1 && [[ $ERR == *"not installing"* && $(cat "$FP") == file ]]'
+srun "$WITH_FOLIO" uninstall
+check "uninstall refuses a file at the plugin folder: exit 1, kept" eval 'rc_is 1 && [[ $ERR == *"not removing"* && $(cat "$FP") == file ]]'
+
+# A folder not owned by you: a root-owned folder bind-mounted (read-only)
+# at the plugin's place, or at its icons/ subfolder, seen from a user
+# namespace where it belongs to nobody; this user is root there, and the
+# scratch folders are its own.
+fo_root=
+for d in /usr/share/doc /usr/share /etc; do
+  [[ -d $d && $(stat -c %u "$d") == 0 ]] && { fo_root=$d; break; }
+done
+sfresh
+mkdir -p "$FP"
+if [[ -n $fo_root ]] && unshare -rm true 2>/dev/null; then
+  # fo_ns <where>: in a user namespace, fo_root bind-mounted (read-only) at
+  # <where>, then uninstall, install and status, each with its exit code.
+  fo_ns() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    OUT=$(PATH=$WITH_FOLIO /usr/bin/unshare -rm /usr/bin/bash -c '
+      /usr/bin/mount --bind "$1" "$2" && /usr/bin/mount -o remount,bind,ro "$2" || exit 99
+      "$3" uninstall; echo "rc=$?"; "$3" install; echo "rc=$?"
+      w=$("$3" status 2>&1); echo "rc=$? [$w]"
+      [[ $(/usr/bin/stat -c %u "$2") != 0 ]] && echo "not-ours"
+      [[ -n $(/usr/bin/ls -A "$2") ]] && echo "intact"' fo "$fo_root" "$1" "$FSCRIPT" 2>&1)
+  }
+  fo_ns "$FP"
+  check "a plugin folder not owned by you: uninstall and install refuse (exit 1), status exit 1 with why and no word, the folder intact" \
+    eval '[[ $OUT == *"not owned by you; not removing"*"rc=1"*"not owned by you; not installing"*"rc=1"*"rc=1 ["*"$FP is not owned by you"*"]"*"not-ours"*"intact"* && $OUT != *"rc=1 [outdated"* ]]'
+  check "the bind mount stayed inside its namespace" eval '[[ -z $(ls -A "$FP") ]]'
+  rmdir "$FP"
+  srun "$WITH_FOLIO" install >/dev/null
+  fo_ns "$FP/icons"
+  check "a subfolder not owned by you (icons/): uninstall and install refuse (exit 1), status exit 1 naming it, nothing changed" \
+    eval '[[ $OUT == *"$FP/icons (in $FP) is not owned by you; not removing"*"rc=1"*"not installing"*"rc=1"*"rc=1 ["*"$FP/icons (in $FP) is not owned by you"*"]"*"not-ours"*"intact"* ]] && installed_ok && no_temp'
+else
+  echo "skip a plugin folder not owned by you: no user namespace with mounts here (unshare -rm), or no root-owned folder to show"
+fi
+
+# Paths with spaces reach every command as one argument; a relative
+# XDG_DATA_HOME is ignored (~/.local/share).
+sfresh
+export XDG_DATA_HOME="$T/my data"
+FP="$T/my data/folio/plugins/cloud"
+srun "$WITH_FOLIO" install
+check "install with spaces in XDG_DATA_HOME: installed there" eval 'rc_is 0 && installed_ok'
+srun "$WITH_FOLIO" uninstall
+check "uninstall with spaces in XDG_DATA_HOME" eval 'rc_is 0 && [[ ! -e $FP ]]'
+export XDG_DATA_HOME=relative/data
+FP=$HOME/.local/share/folio/plugins/cloud
+srun "$WITH_FOLIO" install
+check "a relative XDG_DATA_HOME is ignored: ~/.local/share/folio/plugins/cloud" \
+  eval 'rc_is 0 && installed_ok && [[ ! -e relative && ! -e $PLUGIN_DIR/relative ]]'
+
+# As an installed copy (~/.local/bin): the payload install.sh keeps in
+# $XDG_DATA_HOME/omarchy-cloud/folio-clouds-plugin.
+sfresh
+mkdir -p "$HOME/.local/bin"
+cp "$FSCRIPT" "$HOME/.local/bin/"
+SCRIPT_AT=$HOME/.local/bin/${FSCRIPT##*/}
+PAYLOAD=$T/data/omarchy-cloud/folio-clouds-plugin
+srun "$WITH_FOLIO" install
+check "installed copy, no payload: install fails (exit 1, run install.sh again), nothing installed" \
+  eval 'rc_is 1 && [[ $ERR == *"$PAYLOAD"*"install.sh"* && ! -e $FP ]]'
+mkdir -p "${PAYLOAD%/*}" && cp -r "$FOLIO_DIR" "$PAYLOAD"
+echo '# the kept copy' >>"$PAYLOAD/clouds"
+srun "$WITH_FOLIO" install
+check "installed copy: installs from \$XDG_DATA_HOME/omarchy-cloud/folio-clouds-plugin" eval 'rc_is 0 && installed_ok "$PAYLOAD"'
+mv "$PAYLOAD" "$PAYLOAD.away"
+srun "$WITH_FOLIO" status
+check "installed copy, payload gone, plugin there: status says nothing on stdout, exit 1, why on stderr" \
+  eval 'rc_is 1 && [[ -z $OUT && $ERR == *"$PAYLOAD"* ]]'
+mv "$PAYLOAD.away" "$PAYLOAD"
+ln -s /etc/hostname "$PAYLOAD/icons/link.svg"
+srun "$WITH_FOLIO" install
+check "installed copy, a symlink in the payload: install refused (exit 1), the plugin unchanged" \
+  eval 'rc_is 1 && [[ $ERR == *"other than folders and regular files"* && ! -e $FP/icons/link.svg ]]'
+unset SCRIPT_AT
 
 echo
 if ((FAILURES)); then

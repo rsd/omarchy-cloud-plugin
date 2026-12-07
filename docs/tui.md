@@ -101,7 +101,8 @@ A list that is a symlink, is not UTF-8 text or is over 1 MiB cannot be shown her
 
 ![The Omarchy Cloud app, Maintenance section: show a log, clear a remote's cache, or try an offline folder's sync without changing anything](screenshots/tui-maintenance.png)
 
-Press Enter on an action:
+Press Enter on an action. (The picture predates the last row, **Folio Clouds**,
+below.)
 
 - **Show the journal of a unit…** shows the log of one of the plugin's background
   services (systemd keeps a log, the "journal", for each). This is the easiest way
@@ -113,3 +114,19 @@ Press Enter on an action:
   behind a confirm.
 - **Dry-run sync of an offline folder…** shows what a sync would do and changes
   nothing.
+- **Folio Clouds** adds your mounted clouds to Folio, the file manager of Omarchy
+  4.6 and newer (what it shows: [folio-clouds.md](folio-clouds.md)). The row says
+  what state it is in:
+
+  | The row says | Keys |
+  |---|---|
+  | Folio not installed | Nothing to do: it is a Folio plugin, and the keys are off |
+  | not installed | Enter installs it |
+  | installed | `d` removes it (it asks first) |
+  | differs from this version | Enter updates it (after an update of Omarchy Cloud), `d` removes it |
+  | cannot tell | The details say why (for example the plugin's folder is a link, or is not yours). Both keys are off until you fix that, then `r` checks again |
+
+  After an install, update or removal, the bottom line says to press **F5 in
+  Folio**: Folio reads its plugins when it starts and on F5. It never changes your
+  mounts or your files. The same actions are available in a terminal, see
+  [folio-clouds.md](folio-clouds.md#from-a-terminal).

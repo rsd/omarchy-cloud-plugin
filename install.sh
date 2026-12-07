@@ -18,6 +18,16 @@
 #                               --force (their unit goes: they stop mounting at
 #                               the next login)
 #
+# Folio Clouds (the Folio plugin listing the mounted remotes in Folio's
+# sidebar) is never installed by install.sh: install it with
+# install-folio-clouds-plugin-support.sh install (bin/, copied to ~/.local/bin
+# like the other helpers) or from the omarchy-cloud app's Maintenance tab.
+# install.sh keeps the plugin's files (folio-clouds-plugin/) in
+# ${XDG_DATA_HOME:-~/.local/share}/omarchy-cloud/folio-clouds-plugin, where
+# that script installs them from; when the plugin is installed, it is
+# refreshed from them (the script's install). --uninstall removes the plugin
+# (the script's uninstall) and those files.
+#
 # The mount root: mounts live at <root>/<remote>, outside $HOME, with
 # ~/Cloud/<remote> a symlink to them. The setting is the one line
 # OMARCHY_CLOUD_ROOT=<path> in ~/.config/omarchy-cloud/cloud.env (absent:
@@ -37,7 +47,9 @@
 #
 # All paths are HOME-fixed: ~/.config, ~/.local/state, ~/.cache; the XDG_*
 # variables are not followed (the services run under the user manager, whose
-# environment usually lacks them).
+# environment usually lacks them). The one exception is Folio Clouds' files,
+# under XDG_DATA_HOME when it is an absolute path, as Folio (which only runs
+# in the session) looks for its plugins there.
 #
 # Every file is copied, not linked: the plugin folder can be updated, moved or
 # removed without changing what systemd runs. Each copy is atomic (a temporary
@@ -94,6 +106,14 @@ CLOUD_ENV=$ROOT_DIR/cloud.env
 # tests/install-test.sh only (a scratch stand-in, as this machine may own a
 # real /mnt/cloud); the unit's default is /mnt/cloud whatever it says.
 DEFAULT_ROOT=${OMARCHY_CLOUD_TEST_DEFAULT_ROOT:-/mnt/cloud}
+# Folio Clouds: the plugin's files in this checkout, the copy kept for
+# install-folio-clouds-plugin-support.sh (it reads XDG_DATA_HOME the same
+# way), and that script's name.
+DATA_HOME=$HOME/.local/share
+[[ ${XDG_DATA_HOME:-} == /* ]] && DATA_HOME=$XDG_DATA_HOME
+FOLIO_SRC=$REPO/folio-clouds-plugin
+FOLIO_PAYLOAD=$DATA_HOME/$APP/folio-clouds-plugin
+FOLIO_SCRIPT=install-folio-clouds-plugin-support.sh
 USAGE="usage: $PROG [--no-build | --from-source] [--no-prompt | --mount-root PATH] | --uninstall [--force]"
 
 BUILD=1
@@ -458,6 +478,61 @@ atomic_copy() {
   return 1
 }
 
+# tree_list <dir>: "<type> <mode> <path>" for dir and everything in it,
+# sorted by path.
+tree_list() {
+  (cd -- "$1" && find . -printf '%y %m %P\n' | LC_ALL=C sort)
+}
+
+# same_tree <a> <b>: the same entries, types, modes and file contents.
+same_tree() {
+  local f
+  [[ -d $1 && -d $2 && ! -L $2 && $(tree_list "$1") == "$(tree_list "$2")" ]] || return 1
+  while IFS= read -r -d '' f; do
+    cmp -s -- "$1/$f" "$2/$f" || return 1
+  done < <(cd -- "$1" && find . -type f -print0)
+}
+
+# folio_payload: the Folio Clouds files (FOLIO_SRC) copied to FOLIO_PAYLOAD,
+# folders and executable files 755, other files 644, whatever the umask.
+# Built in a hidden temporary folder next to it, then moved into place in
+# one rename (an existing copy that differs is swapped with it in one step,
+# mv --exchange, or where that is not supported moved aside first). Says so
+# when something changed.
+folio_payload() {
+  local parent=${FOLIO_PAYLOAD%/*} tmp old
+  mkdir -p -- "$parent" || return 1
+  tmp=$(mktemp -d -- "$parent/.folio-clouds-plugin.new.XXXXXX") || return 1
+  if ! { cp -R -- "$FOLIO_SRC/." "$tmp/" && chmod -R u=rwX,go=rX -- "$tmp"; }; then
+    rm -rf -- "$tmp"
+    return 1
+  fi
+  if same_tree "$tmp" "$FOLIO_PAYLOAD"; then
+    rm -rf -- "$tmp"
+    return 0
+  fi
+  if [[ -d $FOLIO_PAYLOAD && ! -L $FOLIO_PAYLOAD ]]; then
+    if ! mv --exchange -T -- "$tmp" "$FOLIO_PAYLOAD" 2>/dev/null; then
+      old=$(mktemp -d -- "$parent/.folio-clouds-plugin.old.XXXXXX") || { rm -rf -- "$tmp"; return 1; }
+      if ! mv -T -- "$FOLIO_PAYLOAD" "$old/x"; then
+        rm -rf -- "$tmp" "$old"
+        return 1
+      fi
+      if ! mv -T -- "$tmp" "$FOLIO_PAYLOAD"; then
+        mv -T -- "$old/x" "$FOLIO_PAYLOAD"
+        rm -rf -- "$tmp" "$old"
+        return 1
+      fi
+      tmp=$old
+    fi
+    rm -rf -- "$tmp"
+  elif ! mv -T -- "$tmp" "$FOLIO_PAYLOAD"; then
+    rm -rf -- "$tmp"
+    return 1
+  fi
+  echo "installed $FOLIO_PAYLOAD"
+}
+
 # write_manifest <lines...>: atomically, the two header lines (#version=,
 # #repo=) first, then, when the mount-root setting exists, `#config=<its
 # path>` (user config: never removed, never rewritten unasked), then the
@@ -581,6 +656,20 @@ if ((UNINSTALL)); then
     for u in "${mounts[@]}"; do echo "  $u" >&2; done
   fi
   wait_for_runs
+  # Folio Clouds: the plugin through this checkout's script (an installed
+  # copy may be older or gone), then the files it was installed from. A
+  # plugin folder the script refuses (a symlink, not yours) is left, said.
+  if [[ -f $REPO/bin/$FOLIO_SCRIPT ]] && ! "$REPO/bin/$FOLIO_SCRIPT" uninstall; then
+    echo "$PROG: left the Folio Clouds plugin (see above)" >&2
+  fi
+  if [[ -L $FOLIO_PAYLOAD ]]; then
+    echo "$PROG: left $FOLIO_PAYLOAD (a symlink, not installed by $PROG)"
+  elif [[ -d $FOLIO_PAYLOAD && -O $FOLIO_PAYLOAD ]]; then
+    rm -rf -- "$FOLIO_PAYLOAD" && echo "removed $FOLIO_PAYLOAD"
+    rmdir -- "${FOLIO_PAYLOAD%/*}" 2>/dev/null
+  elif [[ -e $FOLIO_PAYLOAD ]]; then
+    echo "$PROG: left $FOLIO_PAYLOAD (not a folder of yours)"
+  fi
   # Links from a link install, then the files the manifest (or the legacy
   # marker) records, each only while it still has the recorded content.
   declare -A seen=()
@@ -776,6 +865,14 @@ for i in "${!DSTS[@]}"; do
   in_the_way "$d" "compare:  diff -u $(sq "$d") $(sq "$s")" \
     "once it is migrated (its instances stopped, the file moved aside), run $PROG again"
 done
+if [[ ! -f $FOLIO_SRC/manifest.json ]]; then
+  echo "$PROG: stopping, nothing was changed: this checkout has no folio-clouds-plugin/manifest.json (incomplete?)" >&2
+  exit 1
+fi
+if [[ -L $FOLIO_PAYLOAD || (-e $FOLIO_PAYLOAD && ! (-d $FOLIO_PAYLOAD && -O $FOLIO_PAYLOAD)) ]]; then
+  in_the_way "$FOLIO_PAYLOAD" "where $PROG keeps the Folio Clouds plugin's files: not a folder of yours" \
+    "move it aside, then run $PROG again"
+fi
 if [[ -n $built ]] && [[ -e $BIN || -L $BIN ]] &&
   ! { [[ -f $BIN && ! -L $BIN ]] && cmp -s -- "$BIN" "$built"; } && ! recorded_ours "$BIN"; then
   in_the_way "$BIN" "not the binary $PROG installed (its sha256 is not the one recorded in $MANIFEST)" \
@@ -839,6 +936,10 @@ if [[ -n $built ]]; then
 elif recorded_ours "$BIN"; then
   NEW[$BIN]=$(sha256 "$BIN") # --no-build: still ours, keep it recorded
 fi
+folio_payload || {
+  echo "$PROG: could not copy folio-clouds-plugin/ to $FOLIO_PAYLOAD" >&2
+  exit 1
+}
 # Other recorded files (a unit a later version dropped): kept in the manifest
 # while they still hold the recorded content, so --uninstall can remove them.
 for p in "${!RECORDED[@]}"; do
@@ -850,6 +951,15 @@ write_manifest "${lines[@]}" || exit 1
 rm -f -- "$MARKER"
 
 reload
+
+# Folio Clouds is refreshed only when it is installed (never installed here).
+# When the script cannot tell (its status exits 1: a plugin folder it did
+# not leave, a symlink or not yours), the refresh is skipped, with its reason.
+folio_out=$("$BIN_DIR/$FOLIO_SCRIPT" status 2>&1)
+case $? in
+  0 | 3) "$BIN_DIR/$FOLIO_SCRIPT" install || echo "$PROG: the Folio Clouds plugin could not be refreshed (see above)" >&2 ;;
+  1) echo "$PROG: Folio Clouds not refreshed: ${folio_out#"$FOLIO_SCRIPT: "}" >&2 ;;
+esac
 
 if ((migrated)); then
   echo "$PROG: migrated a link install to copies. Running units keep running: systemd reads the"

@@ -1,0 +1,34 @@
+# Mount unit states: the ONE list of cases every reader of an
+# rclone-mount@<remote>.service state is tested against: the bar's Model.js
+# remoteState (tests/model-test.js) and the Folio Clouds poll,
+# folio-clouds-plugin/clouds (tests/scripts-test.sh), which lists a remote
+# exactly when its state here is "mounted".
+# Format: <LoadState><TAB><ActiveState><TAB><SubState><TAB><Result><TAB><state>;
+# "-" is a property systemd did not report (all four "-": no answer for the
+# unit at all); "#" lines are comments. state is remoteState's: mounted,
+# starting, stopping, stopped, failed (also "failed, retrying": activating
+# in auto-restart) or unknown.
+loaded	active	running	success	mounted
+loaded	reloading	running	success	mounted
+loaded	refreshing	running	success	mounted
+-	active	running	success	mounted
+loaded	inactive	dead	success	stopped
+loaded	inactive	dead	exit-code	stopped
+loaded	activating	start	success	starting
+loaded	activating	start-pre	success	starting
+loaded	activating	auto-restart	exit-code	failed
+loaded	activating	auto-restart-queued	exit-code	failed
+loaded	deactivating	stop-sigterm	success	stopping
+loaded	failed	failed	exit-code	failed
+loaded	failed	failed	success	failed
+loaded	failed	failed	-	failed
+not-found	inactive	dead	success	failed
+bad-setting	inactive	dead	success	failed
+masked	inactive	dead	success	failed
+error	active	running	success	failed
+not-found	active	running	success	failed
+loaded	maintenance	dead	success	unknown
+loaded	Active	running	success	unknown
+loaded	<b>x	x	success	unknown
+loaded	-	-	-	unknown
+-	-	-	-	unknown

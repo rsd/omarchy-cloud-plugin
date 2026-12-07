@@ -91,11 +91,21 @@ removing the plugin folder changes nothing that is running.
 | Six background-service definitions | `~/.config/systemd/user/` |
 | Three helper scripts: `rclone-bisync`, `rclone-backup` and `rclone-mount` | `~/.local/bin/` |
 | The Omarchy Cloud app, `omarchy-cloud` | `~/.local/bin/` |
+| The helper script `install-folio-clouds-plugin-support.sh` (for [Folio Clouds](folio-clouds.md)) | `~/.local/bin/` |
+| The files of the Folio Clouds add-on, kept to install it from (not active by themselves) | `~/.local/share/omarchy-cloud/folio-clouds-plugin/` |
 | A record of the above, with the version | `~/.local/state/omarchy-cloud/installed-files` |
 
 It also creates the settings folders `~/.config/rclone-bisync`,
 `~/.config/rclone-backup` and `~/.config/omarchy-cloud`, and **enables and starts
 nothing**.
+
+**Folio Clouds is not installed by the installer.** It is the optional add-on that
+shows your mounted clouds in Folio (the file manager of Omarchy 4.6 and newer). You
+choose it in the app, under Maintenance, or with the script above: see
+[folio-clouds.md](folio-clouds.md). The only things the installer does for it are
+to keep the copy of its files, and to refresh the add-on when you had already
+installed it. (The files are under `$XDG_DATA_HOME` instead of `~/.local/share`
+when you have set that to an absolute path, because Folio looks there.)
 
 ### If the installer is waiting or stops
 
@@ -136,6 +146,9 @@ itself (it asks to confirm; `--yes` skips that).
   prints the commands to switch them off first.
 - It refuses while mounts that start at login are enabled, unless you add
   `--force` (they then stop mounting at the next login).
+- It also removes the Folio Clouds add-on if it is installed, and the copy of its
+  files. If the add-on's folder is not one the script left (a link, or not yours),
+  it is left in place and the uninstaller says so.
 
 It **keeps** your settings (`~/.config/rclone-bisync`, `~/.config/rclone-backup`,
 the mount folder setting `~/.config/omarchy-cloud/cloud.env`, rclone's own

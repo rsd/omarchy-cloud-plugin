@@ -51,6 +51,16 @@
 #      lines (the guard bin/rclone-mount in ExecCondition and ExecStart, no
 #      ExecStartPre, RestartPreventExitStatus=78), and those lines run as
 #      systemd would against the installed guard.
+#  11. Folio Clouds: install-folio-clouds-plugin-support.sh copied to
+#      ~/.local/bin like every bin/ script, folio-clouds-plugin/ copied to
+#      $XDG_DATA_HOME/omarchy-cloud/folio-clouds-plugin (755/644, whatever the
+#      umask; rerun silent; a changed checkout copy updated); the plugin
+#      never installed by install.sh, refreshed by it when installed
+#      (outdated by a local edit, or by a new payload), and a symlinked
+#      plugin folder skipped with the reason said; a symlink in the
+#      payload's place stops the install; --uninstall removes the plugin
+#      and the payload (a symlinked plugin folder is left, said, the rest
+#      still uninstalled).
 #
 # The checks are eval'd single-quoted strings, expanded when they run.
 # shellcheck disable=SC2016,SC2034
@@ -64,6 +74,8 @@ PLUGIN_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 FAILURES=0
 SCRATCH=$(mktemp -d) || exit 1
 SCRATCH=$(cd "$SCRATCH" && pwd -P)
+# Never the real one (Folio Clouds follows it); fresh() moves it per test.
+export XDG_DATA_HOME=$SCRATCH/xdg-data
 HOLDER= # the PID of a background lock holder (section 8), stopped on exit
 trap '[[ -n $HOLDER ]] && kill "$HOLDER" 2>/dev/null; rm -rf "$SCRATCH"' EXIT
 
@@ -72,7 +84,7 @@ trap '[[ -n $HOLDER ]] && kill "$HOLDER" 2>/dev/null; rm -rf "$SCRATCH"' EXIT
 # other files (preview.png, docs/) come along when present: never installed.
 R0=$SCRATCH/checkout
 mkdir -p "$R0/app"
-cp -r "$PLUGIN_DIR/install.sh" "$PLUGIN_DIR/manifest.json" "$PLUGIN_DIR/systemd" "$PLUGIN_DIR/bin" "$R0/"
+cp -r "$PLUGIN_DIR/install.sh" "$PLUGIN_DIR/manifest.json" "$PLUGIN_DIR/systemd" "$PLUGIN_DIR/bin" "$PLUGIN_DIR/folio-clouds-plugin" "$R0/"
 cp -r "$PLUGIN_DIR/app/Cargo.toml" "$PLUGIN_DIR/app/Cargo.lock" "$PLUGIN_DIR/app/src" "$R0/app/"
 for f in preview.png docs; do [[ -e $PLUGIN_DIR/$f ]] && cp -r "$PLUGIN_DIR/$f" "$R0/"; done
 INSTALL=$R0/install.sh
@@ -111,6 +123,9 @@ cat >"$STUBS/uname" <<'EOF'
 [[ $# == 1 && $1 == -m && -n ${FAKE_ARCH:-} ]] && { echo "$FAKE_ARCH"; exit 0; }
 exec /usr/bin/uname "$@"
 EOF
+# Folio is "installed" (install-folio-clouds-plugin-support.sh looks for it
+# on PATH); it is never run.
+printf '#!/bin/sh\nexit 0\n' >"$STUBS/folio"
 chmod +x "$STUBS"/*
 # The same stand-ins without cargo, on a PATH without the real one.
 NOCARGO=$SCRATCH/nocargo
@@ -127,8 +142,10 @@ fresh() {
   mkdir -p "$T/home/.config" "$T/xdg/config" "$T/xdg/state" "$T/xdg/cache" "$T/log" "$T/run"
   # The XDG_* dirs exist but are not HOME's (install.sh is HOME-fixed);
   # XDG_RUNTIME_DIR too: the real one may hold the locks of real runs.
+  # XDG_DATA_HOME, the one install.sh follows (Folio Clouds' files), is not
+  # made here: install.sh creates what it needs.
   export HOME=$T/home XDG_CONFIG_HOME=$T/xdg/config XDG_STATE_HOME=$T/xdg/state \
-    XDG_CACHE_HOME=$T/xdg/cache FAKE_LOG=$T/log XDG_RUNTIME_DIR=$T/run \
+    XDG_CACHE_HOME=$T/xdg/cache XDG_DATA_HOME=$T/xdg/data FAKE_LOG=$T/log XDG_RUNTIME_DIR=$T/run \
     OMARCHY_CLOUD_TEST_DEFAULT_ROOT=$T/mnt/cloud
   unset FAKE_BUILD FAKE_ARCH FAKE_UNITS OMARCHY_CLOUD_INSTALL_WAIT_S OMARCHY_CLOUD_TEST_TTY
   UD=$HOME/.config/systemd/user BD=$HOME/.local/bin
@@ -384,7 +401,7 @@ check "install: a binary that is not the one the legacy marker names stops it" \
 # A scratch copy of the repo with a dist/ (the real repo never gets one here).
 R2=$SCRATCH/repo
 mkdir -p "$R2/app" "$R2/dist"
-cp -r "$R0/install.sh" "$R0/manifest.json" "$R0/systemd" "$R0/bin" "$R2/"
+cp -r "$R0/install.sh" "$R0/manifest.json" "$R0/systemd" "$R0/bin" "$R0/folio-clouds-plugin" "$R2/"
 cp -r "$R0/app/Cargo.toml" "$R0/app/Cargo.lock" "$R0/app/src" "$R2/app/"
 VERSION=$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$R2/app/Cargo.toml" | head -n 1)
 PB=omarchy-cloud-x86_64-linux-musl
@@ -598,7 +615,7 @@ check "fixture: manifest.json has an N.N.N version" eval '[[ $PLUGIN_VERSION =~ 
 # A scratch checkout whose manifest.json can be edited.
 R3=$SCRATCH/repo3
 mkdir -p "$R3"
-cp -r "$R0/install.sh" "$R0/manifest.json" "$R0/systemd" "$R0/bin" "$R3/"
+cp -r "$R0/install.sh" "$R0/manifest.json" "$R0/systemd" "$R0/bin" "$R0/folio-clouds-plugin" "$R3/"
 R3=$(cd "$R3" && pwd -P)
 set_version() { # set_version <version|->: the version line of R3's manifest.json ("-": none)
   if [[ $1 == - ]]; then
@@ -1107,12 +1124,13 @@ hint=$(sed -n 's/^ *compare:  //p' <<<"$OUT" | head -n 1)
 check "the diff hint for a path with a ': it pastes into a shell and runs diff on the two files" \
   eval 'rc_is 1 && [[ -n $hint ]] && (cd / && bash -c "$hint" >"$T/diff" 2>&1; (($? == 1))) && grep "^+++ " "$T/diff" | grep -qF -- "$R4/systemd/rclone-mount@.service"'
 
-# HOME-fixed (D6): with XDG_* elsewhere, nothing lands there.
+# HOME-fixed (D6): with XDG_* elsewhere, nothing lands there but Folio
+# Clouds' files under XDG_DATA_HOME (section 11).
 fresh
 mkdir -p "$T/mnt/cloud"
 runc "$INSTALL" --no-build
-check "HOME-fixed: units in ~/.config/systemd/user, state, config and cloud.env under HOME, nothing under XDG_*" \
-  eval 'rc_is 0 && copies_ok && [[ -f $MAN && -f $ENVF && -z $(find "$T/xdg" -mindepth 2) ]]'
+check "HOME-fixed: units in ~/.config/systemd/user, state, config and cloud.env under HOME, nothing under XDG_* but the Folio Clouds files" \
+  eval 'rc_is 0 && copies_ok && [[ -f $MAN && -f $ENVF && -z $(find "$T/xdg" -mindepth 2 -not -path "$T/xdg/data/omarchy-cloud*") ]]'
 check "the root's other files (preview.png, docs/) are not installed" \
   eval '[[ -z $(find "$HOME" -name "*.png") ]] && manifest_all "$R0"'
 
@@ -1192,6 +1210,95 @@ unit_run ExecStart "$UR"
 check "unit, as run: a quoted cloud.env value (systemd strips the quotes) goes past ExecCondition and fails ExecStart with 78, nothing made, rclone not run" \
   eval '((rc1 == 0)) && rc_is 78 && [[ $OUT == *"refusing to mount"* && ! -e $UR/od && ! -e $FAKE_LOG/rclone-mount ]]'
 rm -f "$ENVF"
+
+# --- 11. Folio Clouds ---------------------------------------------------------------
+FS=install-folio-clouds-plugin-support.sh
+fc_payload() { printf '%s' "$XDG_DATA_HOME/omarchy-cloud/folio-clouds-plugin"; }
+fc_plugin() { printf '%s' "$XDG_DATA_HOME/folio/plugins/cloud"; }
+# fc_tree <dir>: "<type> <mode> <sha256|-> <path>" for everything in dir.
+fc_tree() {
+  local p
+  (cd "$1" && find . -mindepth 1 | LC_ALL=C sort) | while IFS= read -r p; do
+    if [[ -f $1/$p ]]; then echo "f $(stat -c %a "$1/$p") $(sha "$1/$p") $p"; else echo "$(stat -c '%F %a' "$1/$p") - $p"; fi
+  done
+}
+# fc_same <dir> [repo]: dir holds the repo's folio-clouds-plugin/, the
+# executables 755, the rest 644, folders 755.
+fc_same() {
+  local src=${2:-$R0}/folio-clouds-plugin want
+  want=$(fc_tree "$src" | sed -E 's/^f 7[0-7]{2} /f 755 /; s/^f 6[0-7]{2} /f 644 /; s/^directory [0-7]+ /directory 755 /')
+  [[ -d $1 && ! -L $1 && $(stat -c %a "$1") == 755 && $(fc_tree "$1") == "$want" ]] ||
+    { diff <(echo "$want") <(fc_tree "$1") | sed "s/^/     /" | head -6; return 1; }
+}
+check "fixture: folio-clouds-plugin/ has an executable poll and plain files" \
+  eval '[[ -x $R0/folio-clouds-plugin/clouds && ! -x $R0/folio-clouds-plugin/manifest.json ]]'
+
+fresh
+runc "$INSTALL" --no-build
+check "folio: the script is installed in ~/.local/bin (755) and recorded" \
+  eval 'rc_is 0 && [[ -f $BD/$FS && ! -L $BD/$FS && $(stat -c %a "$BD/$FS") == 755 ]] && grep -qF "  $BD/$FS" "$MAN"'
+check "folio: the payload is copied to \$XDG_DATA_HOME/omarchy-cloud/folio-clouds-plugin, 755/644" \
+  eval 'fc_same "$(fc_payload)" && [[ $OUT == *"installed $(fc_payload)"* ]]'
+check "folio: nothing of it under HOME/.local/share (XDG_DATA_HOME is followed)" eval '[[ ! -e $HOME/.local/share ]]'
+check "folio: the plugin is not installed by install.sh (Folio present)" \
+  eval '[[ ! -e $(fc_plugin) && ! -e $XDG_DATA_HOME/folio ]] && [[ $("$BD/$FS" status) == not-installed ]]'
+runc "$INSTALL" --no-build
+check "folio: a rerun leaves the payload as it is, silently" \
+  eval 'rc_is 0 && fc_same "$(fc_payload)" && [[ $OUT != *"$(fc_payload)"* && ! -e $(fc_plugin) ]]'
+
+# Installed with the installed script, then outdated by a local edit: a rerun refreshes it.
+runc "$BD/$FS" install
+check "folio: the installed script installs the plugin from the payload" \
+  eval 'rc_is 0 && fc_same "$(fc_plugin)" && [[ $("$BD/$FS" status) == installed ]]'
+echo '# edited' >>"$(fc_plugin)/clouds"
+runc "$INSTALL" --no-build
+check "folio: install.sh refreshes an outdated plugin (and says so)" \
+  eval 'rc_is 0 && fc_same "$(fc_plugin)" && [[ $OUT == *"Folio Clouds updated in $(fc_plugin)"* ]]'
+runc "$INSTALL" --no-build
+check "folio: an up-to-date plugin is left as it is" \
+  eval 'rc_is 0 && fc_same "$(fc_plugin)" && [[ $OUT == *"up to date"* && $OUT != *"Folio Clouds updated"* ]]'
+
+# A new payload in the checkout (an update of the repo): copied, and the plugin follows.
+RF=$SCRATCH/repo-folio
+cp -r "$R0" "$RF"
+echo '# a newer poll' >>"$RF/folio-clouds-plugin/clouds"
+mkdir "$RF/folio-clouds-plugin/extra" && echo x >"$RF/folio-clouds-plugin/extra/new.txt"
+(umask 077 && "$RF/install.sh" --no-build) >"$T/out" 2>&1
+RC=$? OUT=$(cat "$T/out")
+check "folio: a changed checkout copy updates the payload and the plugin, 755/644 under umask 077" \
+  eval 'rc_is 0 && fc_same "$(fc_payload)" "$RF" && fc_same "$(fc_plugin)" "$RF"'
+runc "$INSTALL" --no-build
+
+# --uninstall: the plugin, then the payload (and its omarchy-cloud folder).
+runc "$INSTALL" --uninstall
+check "folio: --uninstall removes the plugin and the payload" \
+  eval 'rc_is 0 && [[ ! -e $(fc_plugin) && ! -e $(fc_payload) && ! -e $XDG_DATA_HOME/omarchy-cloud && ! -e $BD/$FS ]] &&
+    [[ $OUT == *"Folio Clouds removed from $(fc_plugin)"* && $OUT == *"removed $(fc_payload)"* ]]'
+check "folio: --uninstall keeps Folio's own plugins folder" eval '[[ -d $XDG_DATA_HOME/folio/plugins ]]'
+runc "$INSTALL" --uninstall
+check "folio: --uninstall with nothing of it installed: fine" eval 'rc_is 0 && [[ $OUT == *"Folio Clouds is not installed"* ]]'
+
+# A symlinked plugin folder: an install skips the refresh and says why;
+# --uninstall leaves it, and still removes the rest.
+fresh
+runc "$INSTALL" --no-build
+mkdir -p "$XDG_DATA_HOME/folio/plugins" "$T/mine"
+ln -s "$T/mine" "$(fc_plugin)"
+runc "$INSTALL" --no-build
+check "folio: a symlinked plugin folder: the refresh is skipped, with why, the link untouched" \
+  eval 'rc_is 0 && [[ $OUT == *"Folio Clouds not refreshed: $(fc_plugin) is a symlink"* && $OUT != *"could not be refreshed"* && $OUT != *"$FS: "* ]] &&
+    [[ -L $(fc_plugin) && -z $(ls -A "$T/mine") ]]'
+runc "$INSTALL" --uninstall
+check "folio: --uninstall leaves a symlinked plugin folder, says so, removes the rest" \
+  eval 'rc_is 0 && [[ -L $(fc_plugin) && -d $T/mine && ! -e $(fc_payload) && ! -e $BD/$FS ]] && [[ $OUT == *"symlink"*"left the Folio Clouds plugin"* ]]'
+
+# Something else in the payload's place stops the install before any change.
+fresh
+mkdir -p "$XDG_DATA_HOME/omarchy-cloud" "$T/elsewhere"
+ln -s "$T/elsewhere" "$(fc_payload)"
+runc "$INSTALL" --no-build
+check "folio: a symlink at the payload's place stops the install, nothing changed" \
+  eval 'rc_is 1 && [[ $OUT == *"$(fc_payload)"* && -L $(fc_payload) && ! -e $BD && -z $(ls -A "$T/elsewhere") ]]'
 
 # --- 9. the repository ---------------------------------------------------------------
 if git -C "$PLUGIN_DIR" rev-parse --git-dir >/dev/null 2>&1; then

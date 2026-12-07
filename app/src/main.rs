@@ -6,6 +6,7 @@ mod app;
 mod cmd;
 mod conf;
 mod envfile;
+mod folio;
 mod rclone_conf;
 mod secret;
 mod sys;

@@ -14,6 +14,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::cmd::{self, Paths};
 use crate::conf::{self, JobConf, PairConf};
 use crate::envfile::{self, DEFAULT_ROOT, EnvFile, MANAGED, RootSetting};
+use crate::folio;
 use crate::rclone_conf;
 use crate::secret::{self, Secret};
 use crate::sys::{self, Busy, Output, State, UnitProps};
@@ -154,11 +155,14 @@ impl Tab {
     }
 }
 
-pub const MAINT_ITEMS: [&str; 3] = [
+pub const MAINT_ITEMS: [&str; 4] = [
     "Show the journal of a unit…",
     "Clear the VFS cache of a remote…",
     "Dry-run sync of an offline folder…",
+    "Folio Clouds",
 ];
+/// The Folio Clouds row (Enter installs or updates the plugin, d removes it).
+pub const MAINT_FOLIO: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -186,6 +190,7 @@ pub enum Action {
     RemoveJob(String),
     /// Offered only for a cache with no pending upload (counted: 0).
     ClearCache(String),
+    RemoveFolioPlugin,
 }
 
 pub struct Confirm {
@@ -469,6 +474,8 @@ pub struct App {
     pub units_rx: Receiver<(u64, Option<HashMap<String, UnitProps>>)>,
     polling: bool,
     generation: u64,
+    /// Folio Clouds as of the last refresh (the script's `status`).
+    pub folio: folio::Status,
 }
 
 fn is_active(s: &str) -> bool {
@@ -510,6 +517,7 @@ impl App {
             units_rx,
             polling: false,
             generation: 0,
+            folio: folio::Status::Unchecked,
         }
     }
 
@@ -604,6 +612,7 @@ impl App {
     pub fn refresh(&mut self) {
         // install.sh may have set the mount root since the last refresh.
         self.paths.root_setting = sys::read_root(&self.paths);
+        self.read_folio();
         let out = sys::run_for(&cmd::listremotes_cmd(), REFRESH_LIMIT);
         self.remotes_ok = out.ok();
         if out.ok() {
@@ -1032,11 +1041,12 @@ impl App {
             Tab::Remotes => self.remotes_key(c),
             Tab::Offline => self.offline_key(c),
             Tab::Backups => self.backups_key(c),
-            Tab::Maint => {
-                if c.is_none() {
-                    self.maint_enter();
-                }
-            }
+            Tab::Maint => match c {
+                None if self.cur() == MAINT_FOLIO => self.folio_enter(),
+                None => self.maint_enter(),
+                Some('d') if self.cur() == MAINT_FOLIO => self.folio_remove_ask(),
+                _ => {}
+            },
         }
     }
 
@@ -1838,6 +1848,78 @@ impl App {
 
     // -------------------------------------------------------- maintenance
 
+    /// Folio Clouds' state, asked of its script (bounded: folio::status).
+    fn read_folio(&mut self) {
+        self.folio = folio::status(&self.paths);
+    }
+
+    /// What the Folio Clouds keys may do now, asked of the script again
+    /// (Folio or the plugin may have changed since the last refresh): Some
+    /// when an action is open, else None with the reason on the status line.
+    fn folio_check(&mut self) -> Option<folio::Status> {
+        self.read_folio();
+        match self.folio.clone() {
+            folio::Status::Unchecked => None,
+            folio::Status::FolioMissing => {
+                self.msg(
+                    Level::Warn,
+                    "Folio is not installed (no folio on PATH) — Folio Clouds is a Folio plugin",
+                );
+                None
+            }
+            folio::Status::Error(why) => {
+                self.msg(Level::Error, format!("Folio Clouds: {why}"));
+                None
+            }
+            s => Some(s),
+        }
+    }
+
+    /// Enter on Folio Clouds: install it, or update an outdated copy.
+    fn folio_enter(&mut self) {
+        match self.folio_check() {
+            Some(folio::Status::Installed) => self.msg(
+                Level::Info,
+                "Folio Clouds is installed and up to date (d removes it)",
+            ),
+            Some(before) => {
+                let (label, done) = if before == folio::Status::Outdated {
+                    (
+                        "Updating Folio Clouds",
+                        "Folio Clouds updated — press F5 in Folio to load it",
+                    )
+                } else {
+                    (
+                        "Installing Folio Clouds",
+                        "Folio Clouds installed — press F5 in Folio to show the Clouds section",
+                    )
+                };
+                self.spawn(label, move |paths| folio_run(paths, "install", done));
+            }
+            None => {}
+        }
+    }
+
+    /// d on Folio Clouds: ask, then remove it (Action::RemoveFolioPlugin).
+    fn folio_remove_ask(&mut self) {
+        match self.folio_check() {
+            Some(folio::Status::NotInstalled) => {
+                self.msg(Level::Info, "Folio Clouds is not installed")
+            }
+            Some(_) => self.confirm(
+                "Remove Folio Clouds?",
+                vec![
+                    "Deletes the Folio plugin's folder (folio/plugins/cloud).".into(),
+                    "Folio drops the Clouds section at its next F5 or start.".into(),
+                    "Mounts, remotes and files are not touched.".into(),
+                ],
+                "Remove",
+                Action::RemoveFolioPlugin,
+            ),
+            None => {}
+        }
+    }
+
     fn maint_enter(&mut self) {
         let (title, items, kind) = match self.cur() {
             0 => {
@@ -2315,6 +2397,13 @@ impl App {
                     }
                 });
             }
+            Action::RemoveFolioPlugin => self.spawn("Removing Folio Clouds", |paths| {
+                folio_run(
+                    paths,
+                    "uninstall",
+                    "Folio Clouds removed — press F5 in Folio to drop the Clouds section",
+                )
+            }),
         }
     }
 
@@ -3609,6 +3698,15 @@ fn finish_job(paths: &Paths, job: &str, file: &Path, setup: bool, enable: bool) 
 const CLIENT_SECRET_RULE: &str =
     "Client secret: 1-256 printable ASCII characters, none of space = \" ' or `";
 
+/// Worker: the Folio Clouds script's `install` or `uninstall` (the refresh
+/// after every outcome reads its state again).
+fn folio_run(paths: &Paths, sub: &str, done: &str) -> Outcome {
+    match folio::run(paths, sub) {
+        Ok(()) => Outcome::Msg(Level::Ok, done.to_string()),
+        Err(why) => Outcome::Msg(Level::Error, format!("Folio Clouds: {why}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3834,6 +3932,244 @@ mod tests {
             }
             _ => panic!("a counted, clean cache is offered"),
         }
+    }
+
+    /// An App on the Folio Clouds row, its home a scratch dir holding a
+    /// stand-in for the script: `status` answers the word in `<home>/word`
+    /// with the script's exit code for it ("foreign": no word, a reason on
+    /// stderr, exit 1, as for a symlinked plugin folder), `install` makes it "installed"
+    /// (or fails when `<home>/fail` exists), `uninstall` "not-installed".
+    /// Every call is logged in `<home>/calls`, one line each (`<argc>:<args>`).
+    fn folio_app(tag: &str, word: &str) -> (App, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let t = scratch(tag);
+        let bin = t.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = bin.join(folio::SCRIPT);
+        let h = t.display();
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+printf '%s\n' "$#:$*" >>'{h}/calls'
+case $1 in
+  status)
+    w=$(cat '{h}/word')
+    if [ "$w" = foreign ]; then
+      echo "install-folio-clouds-plugin-support.sh: /d/cloud is a symlink, not left by install-folio-clouds-plugin-support.sh; remove it yourself, then install Folio Clouds" >&2
+      exit 1
+    fi
+    echo "$w"
+    case $w in installed) exit 0 ;; outdated) exit 3 ;; not-installed) exit 4 ;; folio-missing) exit 5 ;; esac
+    exit 1 ;;
+  install)
+    [ -e '{h}/fail' ] && {{ echo "install-folio-clouds-plugin-support.sh: cannot copy the plugin" >&2; exit 1; }}
+    echo installed >'{h}/word' ;;
+  uninstall) echo not-installed >'{h}/word' ;;
+esac
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(t.join("word"), word).unwrap();
+        // A test thread forking meanwhile may still hold the script open for
+        // writing (until its child execs): running it fails with "Text file
+        // busy" until then. Wait for that here, then forget the probes.
+        for _ in 0..200 {
+            match std::process::Command::new(&script).arg("probe").status() {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                _ => break,
+            }
+        }
+        let _ = std::fs::remove_file(t.join("calls"));
+        let mut a = App::new(Paths::new(t.clone()));
+        a.tab = Tab::Maint;
+        a.sel[Tab::Maint.index()] = MAINT_FOLIO;
+        (a, t)
+    }
+
+    fn calls(t: &Path) -> String {
+        std::fs::read_to_string(t.join("calls")).unwrap_or_default()
+    }
+
+    fn status_text(a: &App) -> (Level, String) {
+        let (l, t, _) = a.status.as_ref().expect("a status line");
+        (*l, t.clone())
+    }
+
+    /// Waits for the running Folio Clouds task and applies its outcome as
+    /// on_outcome does, but with only the Folio part of the refresh that
+    /// follows it (the rest reads the real rclone config and units):
+    /// the message, then the state asked again.
+    fn folio_settle(a: &mut App) {
+        let o =
+            a.rx.recv_timeout(Duration::from_secs(10))
+                .expect("an outcome");
+        let Outcome::Msg(level, text) = o else {
+            panic!("a Folio Clouds task ends with a message")
+        };
+        a.running = None;
+        a.msg(level, text);
+        a.read_folio();
+    }
+
+    #[test]
+    fn folio_clouds_install_update_remove() {
+        let (mut a, t) = folio_app("folio", "not-installed");
+        assert_eq!(MAINT_ITEMS[MAINT_FOLIO], "Folio Clouds");
+        assert_eq!(a.folio, folio::Status::Unchecked);
+        a.read_folio();
+        assert_eq!(a.folio, folio::Status::NotInstalled);
+
+        // Nothing to remove yet: said, no dialog.
+        a.on_key(key('d', KeyModifiers::NONE));
+        assert!(matches!(a.mode, Mode::Normal));
+        assert_eq!(status_text(&a).1, "Folio Clouds is not installed");
+
+        // Enter installs (asking for the status first, and again after);
+        // the status line says to press F5 in Folio.
+        std::fs::write(t.join("calls"), "").unwrap();
+        press(&mut a, KeyCode::Enter);
+        assert!(a.running.is_some());
+        folio_settle(&mut a);
+        assert_eq!(calls(&t), "1:status\n1:install\n1:status\n");
+        let (level, text) = status_text(&a);
+        assert!(
+            level == Level::Ok && text.contains("installed") && text.contains("F5 in Folio"),
+            "{text}"
+        );
+        assert_eq!(a.folio, folio::Status::Installed);
+
+        // Up to date: Enter runs nothing but the status, and says so.
+        std::fs::write(t.join("calls"), "").unwrap();
+        press(&mut a, KeyCode::Enter);
+        assert!(a.running.is_none());
+        assert_eq!(calls(&t), "1:status\n");
+        assert!(status_text(&a).1.contains("up to date"));
+
+        // Outdated: Enter updates, and says so.
+        std::fs::write(t.join("word"), "outdated").unwrap();
+        press(&mut a, KeyCode::Enter);
+        folio_settle(&mut a);
+        let (level, text) = status_text(&a);
+        assert!(
+            level == Level::Ok && text.contains("updated") && text.contains("F5 in Folio"),
+            "{text}"
+        );
+        assert_eq!(a.folio, folio::Status::Installed);
+
+        // d asks first; No (the default) keeps it.
+        std::fs::write(t.join("calls"), "").unwrap();
+        a.on_key(key('d', KeyModifiers::NONE));
+        match &a.mode {
+            Mode::Confirm(c) => {
+                assert!(matches!(c.action, Action::RemoveFolioPlugin));
+                assert_eq!(c.yes, "Remove");
+                assert!(!c.focus_yes);
+            }
+            _ => panic!("removal is confirmed first"),
+        }
+        press(&mut a, KeyCode::Enter);
+        assert!(a.running.is_none() && matches!(a.mode, Mode::Normal));
+        assert_eq!(calls(&t), "1:status\n", "cancelled: nothing run");
+        // Yes removes it.
+        a.on_key(key('d', KeyModifiers::NONE));
+        press(&mut a, KeyCode::Left);
+        press(&mut a, KeyCode::Enter);
+        folio_settle(&mut a);
+        assert!(
+            calls(&t).ends_with("1:uninstall\n1:status\n"),
+            "{}",
+            calls(&t)
+        );
+        let (level, text) = status_text(&a);
+        assert!(
+            level == Level::Ok && text.contains("removed") && text.contains("F5 in Folio"),
+            "{text}"
+        );
+        assert_eq!(a.folio, folio::Status::NotInstalled);
+
+        // d on another Maintenance row does nothing.
+        a.sel[Tab::Maint.index()] = 0;
+        a.status = None;
+        a.on_key(key('d', KeyModifiers::NONE));
+        assert!(matches!(a.mode, Mode::Normal) && a.status.is_none());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn folio_clouds_needs_folio() {
+        let (mut a, t) = folio_app("nofolio", "folio-missing");
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.folio, folio::Status::FolioMissing);
+        assert!(a.running.is_none());
+        let (level, text) = status_text(&a);
+        assert!(
+            level == Level::Warn && text.contains("Folio is not installed"),
+            "{text}"
+        );
+        a.on_key(key('d', KeyModifiers::NONE));
+        assert!(matches!(a.mode, Mode::Normal), "no dialog");
+        assert!(status_text(&a).1.contains("Folio is not installed"));
+        assert_eq!(calls(&t), "1:status\n1:status\n", "only asked");
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn folio_clouds_failures_are_shown() {
+        // The script's refusal reaches the status line; the state is re-read.
+        let (mut a, t) = folio_app("folio-fail", "outdated");
+        std::fs::write(t.join("fail"), "").unwrap();
+        press(&mut a, KeyCode::Enter);
+        folio_settle(&mut a);
+        let (level, text) = status_text(&a);
+        // The script's name is not repeated.
+        assert!(
+            level == Level::Error && text == "Folio Clouds: cannot copy the plugin",
+            "{text}"
+        );
+        assert_eq!(a.folio, folio::Status::Outdated);
+
+        // A plugin folder the script did not leave: its reason, no action.
+        std::fs::write(t.join("word"), "foreign").unwrap();
+        std::fs::write(t.join("calls"), "").unwrap();
+        press(&mut a, KeyCode::Enter);
+        a.on_key(key('d', KeyModifiers::NONE));
+        assert!(a.running.is_none() && matches!(a.mode, Mode::Normal));
+        let why = format!(
+            "/d/cloud is a symlink, not left by {}; remove it yourself, then install Folio Clouds",
+            folio::SCRIPT
+        );
+        assert_eq!(a.folio, folio::Status::Error(why.clone()));
+        let (level, text) = status_text(&a);
+        assert!(
+            level == Level::Error && text == format!("Folio Clouds: {why}"),
+            "{text}"
+        );
+        assert_eq!(calls(&t), "1:status\n1:status\n");
+
+        // A status the script does not document: no action, the reason shown.
+        std::fs::write(t.join("word"), "confused").unwrap();
+        std::fs::write(t.join("calls"), "").unwrap();
+        press(&mut a, KeyCode::Enter);
+        a.on_key(key('d', KeyModifiers::NONE));
+        assert!(a.running.is_none() && matches!(a.mode, Mode::Normal));
+        assert!(matches!(a.folio, folio::Status::Error(_)));
+        assert!(status_text(&a).1.contains("status exited 1"));
+        assert_eq!(calls(&t), "1:status\n1:status\n");
+
+        // No script (install.sh not run since): said, with the fix.
+        std::fs::remove_file(t.join(".local/bin").join(folio::SCRIPT)).unwrap();
+        press(&mut a, KeyCode::Enter);
+        let (level, text) = status_text(&a);
+        assert!(
+            level == Level::Error && text.contains("is missing: run install.sh"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(&t).unwrap();
     }
 
     #[test]

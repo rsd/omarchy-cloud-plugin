@@ -136,6 +136,11 @@ impl Paths {
     pub fn backup_bin(&self) -> PathBuf {
         self.home.join(".local/bin/rclone-backup")
     }
+    /// Folio Clouds' installer (`bin/` of the plugin, copied here by
+    /// install.sh like the other helpers).
+    pub fn folio_script(&self) -> PathBuf {
+        self.home.join(".local/bin").join(crate::folio::SCRIPT)
+    }
     /// The bisync work dir: the helper passes `--workdir
     /// "$HOME/.cache/rclone/bisync"` to every bisync call, so the service and
     /// a run from a terminal share the listings. The only dir that decides
@@ -391,6 +396,11 @@ pub fn backup_cmd(paths: &Paths, sub: &str, job: &str) -> Vec<String> {
         sub.to_string(),
         job.to_string(),
     ]
+}
+
+/// The Folio Clouds installer: `status`, `install` or `uninstall`.
+pub fn folio_cmd(paths: &Paths, sub: &str) -> Vec<String> {
+    vec![path_str(&paths.folio_script()), sub.to_string()]
 }
 
 /// `realpath -m` of each path (symlinks followed as far as they go, missing
@@ -856,6 +866,15 @@ mod tests {
             backup_cmd(&p, "list", "j"),
             ["/home/u/.local/bin/rclone-backup", "list", "j"]
         );
+        for sub in ["status", "install", "uninstall"] {
+            assert_eq!(
+                folio_cmd(&p, sub),
+                [
+                    "/home/u/.local/bin/install-folio-clouds-plugin-support.sh",
+                    sub
+                ]
+            );
+        }
         assert_eq!(
             fuser_cmd(&p.mount_point("gdrive")),
             [

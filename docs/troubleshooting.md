@@ -389,6 +389,30 @@ Clearing a remote's cache needs the remote to be stopped, and is refused while a
 upload is waiting: mount the remote and let rclone upload them first. See
 [tui.md](tui.md#maintenance).
 
+## The Clouds section is missing in Folio
+
+1. Press **F5 in Folio**. Folio reads its add-ons only when it starts and on F5.
+2. Ask the script what state the add-on is in:
+
+   ```bash
+   install-folio-clouds-plugin-support.sh status
+   ```
+
+   - `not-installed`: it is optional and off by default. Install it in the app
+     (**Maintenance**, **Folio Clouds**, Enter), or run the script with `install`.
+   - `outdated`: install again (same keys or command) to update it.
+   - `folio-missing`: Folio is not installed, so there is nothing to add to.
+   - No word, and a message: the add-on's folder is a link, or not yours, so it is
+     left alone. Move it aside, then install again.
+3. The section lists only clouds that are **mounted right now**, and hides itself
+   when none is. A cloud that failed to mount is not shown; look for it in the bar
+   panel and see [A mount does not appear](#a-mount-does-not-appear). A change
+   shows in Folio within about 5 seconds.
+4. When `rclone` is missing or slow, the clouds are listed without the kind of
+   service under each name. That is not a fault.
+
+More: [folio-clouds.md](folio-clouds.md).
+
 ## No desktop notifications
 
 Notifications need `notify-send` (the `libnotify` package, see the

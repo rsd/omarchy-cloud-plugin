@@ -123,6 +123,10 @@ read your whole cloud drive
   [docs/offline-folders.md](docs/offline-folders.md).
 - **Make backups.** A backup downloads the single files you choose on a schedule
   and keeps several dated copies of each. See [docs/backups.md](docs/backups.md).
+- **See your clouds in Folio.** On Omarchy 4.6 and newer, an optional add-on shows
+  the clouds that are mounted in Folio's sidebar, one click from any folder. It is
+  off until you switch it on: in the app, **Maintenance**, **Folio Clouds**, press
+  Enter ([details](docs/folio-clouds.md)).
 - **Check on things.** The cloud icon shows whether everything is connected and
   flags problems. The **Maintenance** section of the app (key `4`) shows logs and
   frees the disk space a drive uses for its cache
@@ -171,6 +175,7 @@ More technical words (sudo, systemd, FUSE, VFS cache…) are in the
 - [docs/backups.md](docs/backups.md): dated copies of important files
 - [docs/panel.md](docs/panel.md): the bar icon and its panel
 - [docs/tui.md](docs/tui.md): the Omarchy Cloud app, every section and key
+- [docs/folio-clouds.md](docs/folio-clouds.md): your mounted clouds in Folio's sidebar
 - [docs/troubleshooting.md](docs/troubleshooting.md): fixes, listed by symptom
 - [docs/faq.md](docs/faq.md): short answers
 - [docs/glossary.md](docs/glossary.md): technical words explained

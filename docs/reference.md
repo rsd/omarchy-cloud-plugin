@@ -21,6 +21,7 @@ are already there).
 | `grep`, `sed`, `find`, `cmp` | `grep`, `sed`, `findutils`, `diffutils` | The scripts and `install.sh` |
 | `uwsm-app` | *Omarchy* | The panel's open-folder button (starts the folder's file manager) |
 | `xdg-open` | `xdg-utils` | The panel's open-folder button: opens the folder in your default file manager (Folio on Omarchy 4.6 and newer; Nautilus on older versions) |
+| `folio`, `jq` (only for [Folio Clouds](folio-clouds.md)) | Omarchy 4.6 and newer | The optional Folio add-on: it needs Folio to be installed, and `jq` (and `systemctl`) to run |
 | `systemd-analyze` (optional) | `systemd` | Checks a backup's schedule when you set it up; skipped when absent |
 | `cargo` (only for a build from source) | `rust` or rustup | `install.sh` on a machine other than x86_64, with `--from-source`, or in a checkout without a matching `dist/` |
 
@@ -169,6 +170,21 @@ is not safe (see the `DEST` row above) is different: `setup`, `validate` and `ru
 all exit 64. For `run`, it sends the notification "Invalid configuration: …", records
 `exit=64` in the state file and copies nothing.
 
+### Exit codes: `install-folio-clouds-plugin-support.sh`
+
+`status` prints one word, `install` and `uninstall` print what they did.
+
+| Exit | Meaning |
+|---|---|
+| 0 | `status`: `installed`. `install`, `uninstall`: done (or nothing to do) |
+| 1 | Cannot tell or refused, nothing changed, the reason on stderr: the add-on's folder is a link, not a folder, or not yours; or any other failure |
+| 3 | `status`: `outdated` (the folder differs; `install` updates it) |
+| 4 | `status`: `not-installed` |
+| 5 | `status`: `folio-missing` (no `folio` on PATH); `install` refuses |
+| 64 | Usage error |
+
+More in [folio-clouds.md](folio-clouds.md#from-a-terminal).
+
 ## State files
 
 Written atomically after each run.
@@ -183,13 +199,14 @@ Written atomically after each run.
 
 ## Where everything lives
 
-All under your home folder; the `XDG_*` variables are ignored (see
+All under your home folder; the `XDG_*` variables are ignored, except `XDG_DATA_HOME` for the optional Folio Clouds add-on, which Folio reads from there (see
 [how-it-works.md](how-it-works.md#why-all-paths-are-fixed-to-your-home-folder)).
 
 | What | Where |
 |---|---|
 | Units | `~/.config/systemd/user/` |
 | Helper scripts, app | `~/.local/bin/` |
+| Folio Clouds (optional): the add-on, and the copy it is installed from | `~/.local/share/folio/plugins/cloud/`, `~/.local/share/omarchy-cloud/folio-clouds-plugin/` (`$XDG_DATA_HOME` is followed for these two when it is an absolute path) |
 | Offline folders, backups | `~/.config/rclone-bisync/`, `~/.config/rclone-backup/` |
 | Mount settings | `~/.config/rclone-mount/<remote>.env` |
 | Mount folder setting | `~/.config/omarchy-cloud/cloud.env` |

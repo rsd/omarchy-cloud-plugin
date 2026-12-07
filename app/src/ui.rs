@@ -9,7 +9,8 @@ use ratatui::widgets::{
     Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap,
 };
 
-use crate::app::{App, FilesEdit, Input, Level, MAINT_ITEMS, Mode, Tab};
+use crate::app::{App, FilesEdit, Input, Level, MAINT_FOLIO, MAINT_ITEMS, Mode, Tab};
+use crate::folio;
 use crate::{conf, sys};
 
 const ACCENT: Color = Color::Blue;
@@ -487,7 +488,9 @@ pub fn hint_for(mode_normal: bool, help: bool, tab: Tab, watch_stopped: bool) ->
         Tab::Backups => {
             "a add · Enter run · e edit · f files list · p schedule on/off · d remove · ? help · q quit"
         }
-        Tab::Maint => "Enter choose · ↑/↓ move · Tab next section · ? help · q quit",
+        Tab::Maint => {
+            "Enter choose · ↑/↓ move · d remove Folio Clouds · Tab next section · ? help · q quit"
+        }
     }
 }
 
@@ -612,7 +615,17 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect) {
             .collect(),
         Tab::Maint => MAINT_ITEMS
             .iter()
-            .map(|s| ListItem::new(format!("  {s}")))
+            .enumerate()
+            .map(|(i, s)| {
+                if i != MAINT_FOLIO {
+                    return ListItem::new(format!("  {s}"));
+                }
+                let (text, style) = folio_state(&app.folio);
+                ListItem::new(Line::from(vec![
+                    Span::raw(format!("  {s:<20}")),
+                    Span::styled(text, style),
+                ]))
+            })
             .collect(),
     };
     let empty = items.is_empty();
@@ -874,6 +887,26 @@ fn detail_lines(app: &App) -> Vec<Line<'static>> {
             }
             v
         }),
+        Tab::Maint if i == MAINT_FOLIO => {
+            let (text, style) = folio_state(&app.folio);
+            // Short lines: the box is sized by lines, not by wrapped rows.
+            let mut v = vec![
+                Line::from(Span::styled(FOLIO_ABOUT, dim())),
+                Line::from(vec![
+                    Span::styled(format!("{:<14}", "State"), Style::default().fg(Color::Cyan)),
+                    Span::styled(text, style),
+                ]),
+            ];
+            if let folio::Status::Error(why) = &app.folio {
+                v.push(kv("Why", why.clone()));
+                v.push(kv(
+                    "Actions",
+                    "off until this is fixed · r checks again".into(),
+                ));
+            }
+            v.push(kv("Script", app.paths.tilde(&app.paths.folio_script())));
+            v
+        }
         Tab::Maint => vec![Line::from(Span::styled(
             match i {
                 0 => "The last 30 journal lines of a mount, offline-folder or backup unit.",
@@ -884,6 +917,31 @@ fn detail_lines(app: &App) -> Vec<Line<'static>> {
             },
             dim(),
         ))],
+    }
+}
+
+/// What Folio Clouds is, in the details (one line at 80 columns).
+const FOLIO_ABOUT: &str =
+    "Folio plugin: the mounted remotes in Folio's sidebar, at ~/Cloud/<remote>";
+
+/// The Folio Clouds row's state, as shown in the list and the details.
+fn folio_state(s: &folio::Status) -> (String, Style) {
+    match s {
+        folio::Status::Unchecked => ("not checked yet — r refreshes".into(), dim()),
+        folio::Status::FolioMissing => ("Folio not installed".into(), dim()),
+        folio::Status::NotInstalled => ("not installed — Enter installs".into(), Style::default()),
+        folio::Status::Installed => (
+            "installed — d removes".into(),
+            Style::default().fg(Color::Green),
+        ),
+        folio::Status::Outdated => (
+            "differs from this version — Enter updates".into(),
+            Style::default().fg(Color::Yellow),
+        ),
+        folio::Status::Error(_) => (
+            "cannot tell — see Why below".into(),
+            Style::default().fg(Color::Red),
+        ),
     }
 }
 
@@ -972,6 +1030,10 @@ fn draw_help(f: &mut Frame) {
             "Enter",
             "journal of a unit · clear a VFS cache · dry-run a folder",
         ),
+        h(
+            "Folio Clouds",
+            "Enter install / update the Folio plugin · d remove it (asks first)",
+        ),
     ];
     popup(f, "Help", lines, 86);
 }
@@ -1009,6 +1071,34 @@ mod tests {
 
     fn cells(s: &str) -> usize {
         Span::raw(s).width()
+    }
+
+    #[test]
+    fn folio_clouds_details() {
+        // The details box counts lines, not wrapped rows: the description
+        // fits one row at 80 columns (78 inside the borders).
+        assert!(cells(FOLIO_ABOUT) < 76, "{} cells", cells(FOLIO_ABOUT));
+        let mut a = App::new(crate::cmd::Paths::new(std::path::PathBuf::from("/h")));
+        a.tab = Tab::Maint;
+        a.sel[Tab::Maint.index()] = MAINT_FOLIO;
+        let keys = |a: &App| -> Vec<String> {
+            detail_lines(a)
+                .iter()
+                .skip(1)
+                .map(|l| l.spans[0].content.trim().to_string())
+                .collect()
+        };
+        a.folio = folio::Status::Installed;
+        assert_eq!(keys(&a), ["State", "Script"]);
+        // An error: why first, then what the keys do, the script last.
+        a.folio = folio::Status::Error("x is a symlink".into());
+        assert_eq!(keys(&a), ["State", "Why", "Actions", "Script"]);
+        let why: String = detail_lines(&a)[2]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(why.ends_with("x is a symlink"), "{why}");
     }
 
     #[test]
